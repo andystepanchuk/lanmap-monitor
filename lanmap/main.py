@@ -18,7 +18,7 @@ from .monitor import Engine, Hub
 from .pinger import DefaultPinger
 
 STATIC_DIR = Path(__file__).parent / "static"
-ALLOWED_SETTINGS = {"map_view", "map_layer"}
+ALLOWED_SETTINGS = {"map_view", "map_layer", "panel_folded"}
 
 
 @asynccontextmanager

@@ -56,8 +56,8 @@ def test_invalid_device_rejected(client, change):
 
 def test_settings_roundtrip(client):
     assert client.get("/api/settings").json() == {}
-    saved = client.put("/api/settings", json={"map_layer": "osm"}).json()
-    assert saved == {"map_layer": "osm"}
+    saved = client.put("/api/settings", json={"map_layer": "osm", "panel_folded": "1"}).json()
+    assert saved == {"map_layer": "osm", "panel_folded": "1"}
     assert client.put("/api/settings", json={"bogus": "x"}).status_code == 422
 
 

@@ -42,6 +42,8 @@
   const btnAdd = $("#btn-add");
   const btnMove = $("#btn-move");
   const btnLink = $("#btn-link");
+  const btnFold = $("#btn-fold");
+  const sidebar = $("#sidebar");
   let map;
   let layers;
 
@@ -102,7 +104,8 @@
 
   function refreshCount() {
     const n = state.devices.size;
-    $("#count").textContent = n === 1 ? "1 device" : `${n} devices`;
+    const m = state.links.size;
+    $("#count").textContent = `${n === 1 ? "1 device" : `${n} devices`} \u00b7 ${m === 1 ? "1 link" : `${m} links`}`;
     updateSummary();
     refreshHint();
   }
@@ -604,6 +607,7 @@
     });
     moveLinks(null, rec);
     styleLink(rec);
+    refreshCount();
     return rec;
   }
 
@@ -725,6 +729,7 @@
         rec.line.remove();
         state.links.delete(id);
         closePanel();
+        refreshCount();
       } catch (e) {
         toast(`Could not delete the link. ${e.message}`, true);
       }
@@ -750,7 +755,15 @@
 
   // ---- live status ---------------------------------------------------------
 
-  const CATEGORY = { up: "up", degraded1: "degraded", degraded2: "degraded", degraded3: "degraded", down: "down" };
+  const CATEGORY = {
+    up: "up",
+    degraded1: "degraded",
+    degraded2: "degraded",
+    degraded3: "degraded",
+    down: "down",
+    unknown: "unknown",
+    paused: "unknown", // not monitored
+  };
 
   // up | degraded1-3 | down | paused | unknown
   function statusClass(d) {
@@ -804,7 +817,7 @@
   }
 
   function updateSummary() {
-    const counts = { up: 0, degraded: 0, down: 0 };
+    const counts = { up: 0, degraded: 0, down: 0, unknown: 0 };
     for (const rec of state.devices.values()) {
       const kind = CATEGORY[statusClass(rec.data)];
       if (kind) counts[kind]++;
@@ -868,6 +881,29 @@
     }
   }
 
+  // ---- left panel ----------------------------------------------------------------
+
+  function setBaseLayer(key, save = true) {
+    for (const [name, layer] of Object.entries(layers)) {
+      if (name === key) {
+        if (!map.hasLayer(layer)) layer.addTo(map);
+      } else if (map.hasLayer(layer)) {
+        map.removeLayer(layer);
+      }
+    }
+    if (save) queueSave("map_layer", key);
+  }
+
+  function setFolded(folded, save = true) {
+    sidebar.classList.toggle("folded", folded);
+    btnFold.setAttribute("aria-expanded", String(!folded));
+    const label = folded ? "Unfold panel" : "Fold panel";
+    btnFold.setAttribute("aria-label", label);
+    btnFold.title = label;
+    if (map) map.invalidateSize();
+    if (save) queueSave("panel_folded", folded ? "1" : "0");
+  }
+
   // ---- settings persistence --------------------------------------------------------
 
   const pending = {};
@@ -910,9 +946,12 @@
     layers = { esri, osm };
 
     map = L.map("map", { center: [25, 10], zoom: 2, maxZoom: 21, layers: [settings.map_layer === "osm" ? osm : esri] });
-    L.control.layers({ "Satellite (Esri)": esri, "Streets (OpenStreetMap)": osm }, null, { position: "topleft" }).addTo(map);
-
-    map.on("baselayerchange", (e) => queueSave("map_layer", e.layer === osm ? "osm" : "esri"));
+    const baseKey = settings.map_layer === "osm" ? "osm" : "esri";
+    $(`input[name="maptype"][value="${baseKey}"]`).checked = true;
+    $("#side-body").addEventListener("change", (e) => {
+      if (e.target.name === "maptype") setBaseLayer(e.target.value);
+    });
+    setFolded(settings.panel_folded ? settings.panel_folded === "1" : matchMedia("(max-width: 640px)").matches, false);
     map.on("moveend", () => {
       const c = map.getCenter();
       queueSave("map_view", JSON.stringify({ lat: c.lat, lng: c.lng, zoom: map.getZoom() }));
@@ -962,6 +1001,7 @@
     map.flyTo([rec.data.lat, rec.data.lng], Math.max(map.getZoom(), 17));
     select(rec.data.id);
   });
+  btnFold.addEventListener("click", () => setFolded(!sidebar.classList.contains("folded")));
   btnAdd.addEventListener("click", () => setAdding(!state.adding));
   btnMove.addEventListener("click", () => setMoving(!state.moving));
   btnLink.addEventListener("click", () => setLinking(!state.linking));

@@ -21,6 +21,10 @@ Environment variables: `LANMAP_HOST` (default `127.0.0.1`), `LANMAP_PORT` (defau
 
 ## Using the map
 
+The controls and statistics are in the panel on the left: search, the action buttons, the map type
+(satellite or streets) and the status counts. The arrow at its top folds it into a narrow strip
+that still shows the status counts; the choice is remembered.
+
 1. Type a place or `lat, lng` in the search box to move the map to your site.
 2. **Add device**, click the map, fill in name, IP address and type, then **Add device** again to save.
 3. Click a device to see its status and details, edit or delete it.
@@ -28,8 +32,8 @@ Environment variables: `LANMAP_HOST` (default `127.0.0.1`), `LANMAP_PORT` (defau
    links; press Esc to leave it. Click a line to give it a label, make it dashed, set its
    thickness (1-12 px), or delete it.
 5. **Move devices** switches dragging on; switch it off when done. Links follow their devices.
-6. The chips in the top bar count devices that are down, degraded and up. Click one to fly to the
-   next device in that group.
+6. The status counts (down, degraded, up, not checked) are buttons: click one to fly to the next
+   device in that group. "Not checked" also counts devices that are not monitored.
 
 Device names are always shown under the icons. The icons are 50% transparent so the map stays
 visible; they become solid when you point at them or select them. To change this, edit

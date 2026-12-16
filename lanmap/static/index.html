@@ -11,27 +11,48 @@
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-  <header class="bar">
-    <h1>LAN Map Monitor</h1>
-    <form id="search" role="search">
-      <input id="q" type="search" placeholder="Find a place or enter lat, lng" aria-label="Find a place on the map" autocomplete="off">
-      <button type="submit">Go</button>
-    </form>
-    <div class="actions">
-      <button id="btn-add" type="button" aria-pressed="false">Add device</button>
-      <button id="btn-link" type="button" aria-pressed="false">Add link</button>
-      <button id="btn-move" type="button" aria-pressed="false">Move devices</button>
+  <aside id="sidebar" class="sidebar" aria-label="Controls and status">
+    <div class="side-head">
+      <h1>LAN Map Monitor</h1>
+      <button id="btn-fold" type="button" class="fold-btn" aria-expanded="true" aria-controls="side-body" aria-label="Fold panel" title="Fold panel">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>
+      </button>
     </div>
-    <div id="summary" class="summary" aria-label="Device status">
-      <button type="button" class="chip" data-kind="down" disabled><span class="dot st-down"></span><b>0</b> down</button>
-      <button type="button" class="chip" data-kind="degraded" disabled><span class="dot st-degraded2"></span><b>0</b> degraded</button>
-      <button type="button" class="chip" data-kind="up" disabled><span class="dot st-up"></span><b>0</b> up</button>
+    <div id="side-body" class="side-body">
+      <form id="search" role="search">
+        <input id="q" type="search" placeholder="Find a place or lat, lng" aria-label="Find a place on the map" autocomplete="off">
+        <button type="submit">Go</button>
+      </form>
+      <section>
+        <h2 class="sec">Actions</h2>
+        <div class="actions">
+          <button id="btn-add" type="button" aria-pressed="false">Add device</button>
+          <button id="btn-link" type="button" aria-pressed="false">Add link</button>
+          <button id="btn-move" type="button" aria-pressed="false">Move devices</button>
+        </div>
+      </section>
+      <section>
+        <h2 class="sec">Map</h2>
+        <div class="maptype" role="radiogroup" aria-label="Map type">
+          <label class="seg"><input type="radio" name="maptype" value="esri" checked><span>Satellite</span></label>
+          <label class="seg"><input type="radio" name="maptype" value="osm"><span>Streets</span></label>
+        </div>
+      </section>
     </div>
-    <span id="count" class="count" aria-live="polite"></span>
-  </header>
+    <section class="stats" aria-label="Status">
+      <h2 class="sec">Status</h2>
+      <div id="summary" class="summary">
+        <button type="button" class="chip" data-kind="down" disabled><span class="dot st-down"></span><span class="word">down</span><b>0</b></button>
+        <button type="button" class="chip" data-kind="degraded" disabled><span class="dot st-degraded2"></span><span class="word">degraded</span><b>0</b></button>
+        <button type="button" class="chip" data-kind="up" disabled><span class="dot st-up"></span><span class="word">up</span><b>0</b></button>
+        <button type="button" class="chip" data-kind="unknown" disabled><span class="dot st-unknown"></span><span class="word">not checked</span><b>0</b></button>
+      </div>
+      <p id="count" class="count" aria-live="polite"></p>
+    </section>
+  </aside>
   <main class="stage">
     <div id="map"></div>
-    <aside id="panel" aria-label="Device details" hidden></aside>
+    <aside id="panel" aria-label="Details" hidden></aside>
     <div id="engine-alert" role="alert" hidden></div>
     <div id="hint" role="status" hidden></div>
     <div id="toast" role="status" hidden></div>
