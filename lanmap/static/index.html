@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LAN Map Monitor</title>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="bar">
+    <h1>LAN Map Monitor</h1>
+    <form id="search" role="search">
+      <input id="q" type="search" placeholder="Find a place or enter lat, lng" aria-label="Find a place on the map" autocomplete="off">
+      <button type="submit">Go</button>
+    </form>
+    <div class="actions">
+      <button id="btn-add" type="button" aria-pressed="false">Add device</button>
+      <button id="btn-move" type="button" aria-pressed="false">Move devices</button>
+    </div>
+    <div id="summary" class="summary" aria-label="Device status">
+      <button type="button" class="chip" data-kind="down" disabled><span class="dot st-down"></span><b>0</b> down</button>
+      <button type="button" class="chip" data-kind="degraded" disabled><span class="dot st-degraded2"></span><b>0</b> degraded</button>
+      <button type="button" class="chip" data-kind="up" disabled><span class="dot st-up"></span><b>0</b> up</button>
+    </div>
+    <span id="count" class="count" aria-live="polite"></span>
+  </header>
+  <main class="stage">
+    <div id="map"></div>
+    <aside id="panel" aria-label="Device details" hidden></aside>
+    <div id="engine-alert" role="alert" hidden></div>
+    <div id="hint" role="status" hidden></div>
+    <div id="toast" role="status" hidden></div>
+  </main>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

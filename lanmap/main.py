@@ -1,0 +1,244 @@
+"""LAN Map Monitor: FastAPI application."""
+from __future__ import annotations
+
+import asyncio
+import ipaddress
+import os
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Optional
+
+from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field, field_validator
+
+from . import db
+from .monitor import Engine, Hub
+from .pinger import DefaultPinger
+
+STATIC_DIR = Path(__file__).parent / "static"
+ALLOWED_SETTINGS = {"map_view", "map_layer"}
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    db.init_db()
+    app.state.hub = Hub()
+    app.state.engine = Engine(DefaultPinger(), app.state.hub)
+    monitoring = os.environ.get("LANMAP_MONITOR", "1") != "0"
+    if monitoring:
+        await app.state.engine.start()
+    try:
+        yield
+    finally:
+        if monitoring:
+            await app.state.engine.stop()
+
+
+app = FastAPI(title="LAN Map Monitor", lifespan=lifespan)
+
+
+# --- models ---------------------------------------------------------------
+
+def _clean_ip(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return value
+    try:
+        return str(ipaddress.ip_address(value.strip()))
+    except ValueError:
+        raise ValueError("Enter a valid IPv4 or IPv6 address")
+
+
+def _clean_name(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return value
+    value = value.strip()
+    if not value:
+        raise ValueError("Enter a name")
+    return value
+
+
+class DeviceCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    ip: str
+    type: str = "generic"
+    lat: float = Field(ge=-90, le=90)
+    lng: float = Field(ge=-180, le=180)
+    enabled: bool = True
+    notes: str = Field(default="", max_length=500)
+
+    @field_validator("name")
+    @classmethod
+    def check_name(cls, value):
+        return _clean_name(value)
+
+    @field_validator("ip")
+    @classmethod
+    def check_ip(cls, value):
+        return _clean_ip(value)
+
+
+class DevicePatch(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    ip: Optional[str] = None
+    type: Optional[str] = None
+    lat: Optional[float] = Field(default=None, ge=-90, le=90)
+    lng: Optional[float] = Field(default=None, ge=-180, le=180)
+    enabled: Optional[bool] = None
+    notes: Optional[str] = Field(default=None, max_length=500)
+
+    @field_validator("name")
+    @classmethod
+    def check_name(cls, value):
+        return _clean_name(value)
+
+    @field_validator("ip")
+    @classmethod
+    def check_ip(cls, value):
+        return _clean_ip(value)
+
+
+# --- helpers --------------------------------------------------------------
+
+def _device(row) -> dict:
+    data = dict(row)
+    data["enabled"] = bool(data["enabled"])
+    return data
+
+
+def _require_type(conn, key: str) -> None:
+    found = conn.execute("SELECT 1 FROM device_types WHERE key = ?", (key,)).fetchone()
+    if not found:
+        raise HTTPException(422, f"Unknown device type: {key}")
+
+
+def _get_or_404(conn, device_id: int):
+    row = conn.execute("SELECT * FROM devices WHERE id = ?", (device_id,)).fetchone()
+    if row is None:
+        raise HTTPException(404, "Device not found")
+    return row
+
+
+# --- API ------------------------------------------------------------------
+
+@app.get("/api/device-types")
+def list_device_types():
+    with db.connect() as conn:
+        rows = conn.execute("SELECT key, label FROM device_types").fetchall()
+    order = [key for key, _ in db.DEVICE_TYPES]
+    return sorted((dict(r) for r in rows), key=lambda r: order.index(r["key"]) if r["key"] in order else 99)
+
+
+@app.get("/api/devices")
+def list_devices():
+    with db.connect() as conn:
+        rows = conn.execute("SELECT * FROM devices ORDER BY id").fetchall()
+    return [_device(r) for r in rows]
+
+
+@app.post("/api/devices", status_code=201)
+def create_device(body: DeviceCreate):
+    with db.connect() as conn:
+        _require_type(conn, body.type)
+        cur = conn.execute(
+            "INSERT INTO devices (name, ip, type, lat, lng, enabled, notes) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (body.name, body.ip, body.type, body.lat, body.lng, int(body.enabled), body.notes),
+        )
+        return _device(_get_or_404(conn, cur.lastrowid))
+
+
+@app.get("/api/devices/{device_id}")
+def get_device(device_id: int):
+    with db.connect() as conn:
+        return _device(_get_or_404(conn, device_id))
+
+
+@app.patch("/api/devices/{device_id}")
+def update_device(device_id: int, body: DevicePatch):
+    changes = body.model_dump(exclude_unset=True)
+    changes = {k: v for k, v in changes.items() if v is not None}
+    with db.connect() as conn:
+        _get_or_404(conn, device_id)
+        if "type" in changes:
+            _require_type(conn, changes["type"])
+        if "enabled" in changes:
+            changes["enabled"] = int(changes["enabled"])
+        if changes:
+            assignments = ", ".join(f"{column} = ?" for column in changes)
+            conn.execute(
+                f"UPDATE devices SET {assignments} WHERE id = ?",
+                (*changes.values(), device_id),
+            )
+        return _device(_get_or_404(conn, device_id))
+
+
+@app.delete("/api/devices/{device_id}", status_code=204)
+def delete_device(device_id: int):
+    with db.connect() as conn:
+        _get_or_404(conn, device_id)
+        conn.execute("DELETE FROM devices WHERE id = ?", (device_id,))
+    return Response(status_code=204)
+
+
+@app.get("/api/settings")
+def get_settings():
+    with db.connect() as conn:
+        rows = conn.execute("SELECT key, value FROM settings").fetchall()
+    return {r["key"]: r["value"] for r in rows}
+
+
+@app.put("/api/settings")
+def put_settings(values: dict[str, str]):
+    unknown = set(values) - ALLOWED_SETTINGS
+    if unknown:
+        raise HTTPException(422, f"Unknown setting: {', '.join(sorted(unknown))}")
+    with db.connect() as conn:
+        conn.executemany(
+            "INSERT INTO settings (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            list(values.items()),
+        )
+    return get_settings()
+
+
+@app.get("/api/status")
+def get_status(request: Request):
+    return request.app.state.engine.snapshot()
+
+
+@app.websocket("/ws")
+async def live_updates(ws: WebSocket):
+    """Pushes a snapshot first, then every status change."""
+    await ws.accept()
+    hub = ws.app.state.hub
+    queue = hub.subscribe()
+    closed = asyncio.ensure_future(ws.receive_text())  # finishes when the browser leaves
+    try:
+        await ws.send_json({"type": "snapshot", **ws.app.state.engine.snapshot()})
+        while True:
+            message = asyncio.ensure_future(queue.get())
+            await asyncio.wait({message, closed}, return_when=asyncio.FIRST_COMPLETED)
+            if closed.done():
+                message.cancel()
+                break
+            await ws.send_json(message.result())
+    except (WebSocketDisconnect, RuntimeError):
+        pass
+    finally:
+        hub.unsubscribe(queue)
+        if closed.done() and not closed.cancelled():
+            closed.exception()  # mark as retrieved
+        else:
+            closed.cancel()
+
+
+# --- frontend -------------------------------------------------------------
+
+@app.get("/", include_in_schema=False)
+def index():
+    return FileResponse(STATIC_DIR / "index.html")
+
+
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")

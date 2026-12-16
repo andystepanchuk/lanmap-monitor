@@ -1,0 +1,69 @@
+import pytest
+from fastapi.testclient import TestClient
+
+
+@pytest.fixture()
+def client(tmp_path, monkeypatch):
+    from lanmap import db
+
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "test.db")
+    monkeypatch.setenv("LANMAP_MONITOR", "0")
+    from lanmap.main import app
+
+    with TestClient(app) as c:
+        yield c
+
+
+DEVICE = {"name": "Core router", "ip": "10.110.110.1", "type": "router", "lat": 50.45, "lng": 30.52}
+
+
+def test_device_types_seeded(client):
+    keys = [t["key"] for t in client.get("/api/device-types").json()]
+    assert keys == ["router", "switch", "access_point", "server", "pc", "camera", "printer", "generic"]
+
+
+def test_create_read_update_delete(client):
+    created = client.post("/api/devices", json=DEVICE)
+    assert created.status_code == 201
+    device = created.json()
+    assert device["enabled"] is True
+
+    moved = client.patch(f"/api/devices/{device['id']}", json={"lat": 50.5, "lng": 30.6})
+    assert moved.json()["lat"] == 50.5 and moved.json()["name"] == "Core router"
+
+    renamed = client.patch(f"/api/devices/{device['id']}", json={"name": "  Edge  ", "type": "switch"})
+    assert renamed.json()["name"] == "Edge" and renamed.json()["type"] == "switch"
+
+    assert len(client.get("/api/devices").json()) == 1
+    assert client.delete(f"/api/devices/{device['id']}").status_code == 204
+    assert client.get(f"/api/devices/{device['id']}").status_code == 404
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"ip": "300.1.1.1"},
+        {"ip": "router.local"},
+        {"name": "   "},
+        {"type": "toaster"},
+        {"lat": 120},
+        {"lng": -200},
+    ],
+)
+def test_invalid_device_rejected(client, change):
+    assert client.post("/api/devices", json={**DEVICE, **change}).status_code == 422
+
+
+def test_settings_roundtrip(client):
+    assert client.get("/api/settings").json() == {}
+    saved = client.put("/api/settings", json={"map_layer": "osm"}).json()
+    assert saved == {"map_layer": "osm"}
+    assert client.put("/api/settings", json={"bogus": "x"}).status_code == 422
+
+
+def test_status_and_websocket_snapshot(client):
+    status = client.get("/api/status").json()
+    assert status == {"engine": {"ok": True, "error": None}, "devices": {}}
+    with client.websocket_connect("/ws") as ws:
+        message = ws.receive_json()
+    assert message["type"] == "snapshot" and message["devices"] == {}
