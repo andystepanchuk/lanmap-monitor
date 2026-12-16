@@ -1,7 +1,7 @@
 # LAN Map Monitor
 
 Milestones 1-4: the map with your devices, the monitoring engine that pings them and
-colours their icons live, and links between devices. The profile editor and history views follow.
+colours their icons live, links between devices, and merging of overlapping icons. The profile editor and history views follow.
 
 ## Run (Windows)
 
@@ -25,7 +25,8 @@ Environment variables: `LANMAP_HOST` (default `127.0.0.1`), `LANMAP_PORT` (defau
 2. **Add device**, click the map, fill in name, IP address and type, then **Add device** again to save.
 3. Click a device to see its status and details, edit or delete it.
 4. **Add link**, then click the first device and the second one. Stay in link mode to draw more
-   links; press Esc to leave it. Click a line to give it a label, make it dashed, or delete it.
+   links; press Esc to leave it. Click a line to give it a label, make it dashed, set its
+   thickness (1-12 px), or delete it.
 5. **Move devices** switches dragging on; switch it off when done. Links follow their devices.
 6. The chips in the top bar count devices that are down, degraded and up. Click one to fly to the
    next device in that group.
@@ -33,6 +34,16 @@ Environment variables: `LANMAP_HOST` (default `127.0.0.1`), `LANMAP_PORT` (defau
 Device names are always shown under the icons. The icons are 50% transparent so the map stays
 visible; they become solid when you point at them or select them. To change this, edit
 `--dev-opacity` at the top of `lanmap/static/style.css`.
+
+## Merged icons
+
+When two or more device icons cover each other by more than 10% (their centres are closer than
+about 32 px on the screen), they are shown as one icon while you are zoomed out. The merged icon
+shows the access point image, a ring with one coloured segment per device (each keeps its own
+status colour), and the names joined with "+". Click it to zoom in; if the devices still overlap
+at the highest zoom, the click lists them instead, and you can open each one from the list.
+While **Add link** or **Move devices** is on, every device is shown on its own so you can reach it.
+Links between devices inside the same merged icon are hidden; other links end at the merged icon.
 
 ## Links
 

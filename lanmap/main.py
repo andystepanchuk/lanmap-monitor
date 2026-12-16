@@ -104,6 +104,7 @@ class LinkCreate(BaseModel):
     device_b: int
     label: str = Field(default="", max_length=80)
     style: Literal["solid", "dashed"] = "solid"
+    width: int = Field(default=5, ge=1, le=12)
 
     @model_validator(mode="after")
     def different_devices(self):
@@ -120,6 +121,7 @@ class LinkCreate(BaseModel):
 class LinkPatch(BaseModel):
     label: Optional[str] = Field(default=None, max_length=80)
     style: Optional[Literal["solid", "dashed"]] = None
+    width: Optional[int] = Field(default=None, ge=1, le=12)
 
     @field_validator("label")
     @classmethod
@@ -227,8 +229,8 @@ def create_link(body: LinkCreate):
         if conn.execute("SELECT 1 FROM links WHERE device_a = ? AND device_b = ?", (a, b)).fetchone():
             raise HTTPException(409, "These two devices are already linked.")
         cur = conn.execute(
-            "INSERT INTO links (device_a, device_b, label, style) VALUES (?, ?, ?, ?)",
-            (a, b, body.label, body.style),
+            "INSERT INTO links (device_a, device_b, label, style, width) VALUES (?, ?, ?, ?, ?)",
+            (a, b, body.label, body.style, body.width),
         )
         return dict(conn.execute("SELECT * FROM links WHERE id = ?", (cur.lastrowid,)).fetchone())
 

@@ -83,10 +83,10 @@ def test_link_lifecycle(client):
     assert created.status_code == 201
     link = created.json()
     assert (link["device_a"], link["device_b"]) == (a, b)  # stored in a fixed order
-    assert link["label"] == "fiber 1G" and link["style"] == "solid"
+    assert link["label"] == "fiber 1G" and link["style"] == "solid" and link["width"] == 5
 
-    updated = client.patch(f"/api/links/{link['id']}", json={"style": "dashed", "label": ""}).json()
-    assert updated["style"] == "dashed" and updated["label"] == ""
+    updated = client.patch(f"/api/links/{link['id']}", json={"style": "dashed", "label": "", "width": 9}).json()
+    assert updated["style"] == "dashed" and updated["label"] == "" and updated["width"] == 9
 
     assert len(client.get("/api/links").json()) == 1
     assert client.delete(f"/api/links/{link['id']}").status_code == 204
@@ -99,7 +99,9 @@ def test_link_rules(client):
     assert client.post("/api/links", json={"device_a": a, "device_b": a}).status_code == 422
     assert client.post("/api/links", json={"device_a": a, "device_b": 999}).status_code == 422
     assert client.post("/api/links", json={"device_a": a, "device_b": b, "style": "wavy"}).status_code == 422
-    assert client.post("/api/links", json={"device_a": a, "device_b": b}).status_code == 201
+    for bad_width in (0, 13):
+        assert client.post("/api/links", json={"device_a": a, "device_b": b, "width": bad_width}).status_code == 422
+    assert client.post("/api/links", json={"device_a": a, "device_b": b, "width": 2}).status_code == 201
     assert client.post("/api/links", json={"device_a": b, "device_b": a}).status_code == 409
 
 
@@ -110,3 +112,28 @@ def test_deleting_a_device_removes_its_links(client):
     client.delete(f"/api/devices/{a}")
     remaining = client.get("/api/links").json()
     assert [(l["device_a"], l["device_b"]) for l in remaining] == [(b, c)]
+
+
+def test_old_database_gets_the_width_column(tmp_path, monkeypatch):
+    import sqlite3
+
+    from lanmap import db
+
+    path = tmp_path / "old.db"
+    old = sqlite3.connect(path)
+    old.executescript(
+        """
+        CREATE TABLE links (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, device_a INTEGER NOT NULL, device_b INTEGER NOT NULL,
+            label TEXT NOT NULL DEFAULT '', style TEXT NOT NULL DEFAULT 'solid',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+        INSERT INTO links (device_a, device_b) VALUES (1, 2);
+        """
+    )
+    old.commit()
+    old.close()
+    monkeypatch.setattr(db, "DB_PATH", path)
+    db.init_db()
+    db.init_db()  # running it twice is fine
+    with db.connect() as conn:
+        assert conn.execute("SELECT width FROM links").fetchone()["width"] == 5

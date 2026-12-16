@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS links (
     device_b   INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
     label      TEXT    NOT NULL DEFAULT '',
     style      TEXT    NOT NULL DEFAULT 'solid',
+    width      INTEGER NOT NULL DEFAULT 5,
     created_at TEXT    NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CHECK (device_a <> device_b)
 );
@@ -118,6 +119,10 @@ def init_db() -> None:
     with connect() as conn:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript(SCHEMA)
+        # Databases made by older versions: add the columns that came later.
+        link_columns = {row["name"] for row in conn.execute("PRAGMA table_info(links)")}
+        if "width" not in link_columns:
+            conn.execute("ALTER TABLE links ADD COLUMN width INTEGER NOT NULL DEFAULT 5")
         conn.executemany(
             "INSERT OR IGNORE INTO device_types (key, label) VALUES (?, ?)",
             DEVICE_TYPES,

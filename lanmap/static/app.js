@@ -28,6 +28,9 @@
     linking: false,
     linkFrom: null, // device id picked as the first end of a new link
     linkPreview: null,
+    clusters: [], // merged icons: { ids, latlng, marker }
+    clusterOf: new Map(), // device id -> its cluster
+    panelIds: [], // devices listed in the open cluster panel
     status: new Map(), // device id -> latest status from the server
     cycle: {}, // summary chip -> index of the device shown last
   };
@@ -126,6 +129,10 @@
       const el = rec.marker.getElement();
       if (el) el.classList.toggle("sel", id === state.selectedId);
     }
+    for (const cluster of state.clusters) {
+      const el = cluster.marker.getElement();
+      if (el) el.classList.toggle("sel", cluster.ids.includes(state.selectedId));
+    }
   }
 
   function addDevice(data) {
@@ -154,6 +161,136 @@
     return rec;
   }
 
+  // ---- merging overlapping icons ---------------------------------------------
+
+  const ICON_RADIUS = 20; // px: half of the 40 px device icon
+  const MERGE_OVERLAP = 0.1; // merge when more than 10% of an icon is covered
+
+  // Share of one icon's area that an equal icon `distance` px away covers.
+  function overlapFraction(distance, r = ICON_RADIUS) {
+    if (distance >= 2 * r) return 0;
+    const x = distance / (2 * r);
+    return (2 / Math.PI) * (Math.acos(x) - x * Math.sqrt(1 - x * x));
+  }
+
+  // Icons that overlap (directly or through a chain of overlapping icons) form one group.
+  function groupOverlapping(recs) {
+    const zoom = map.getZoom();
+    const points = recs.map((rec) => map.project(rec.marker.getLatLng(), zoom));
+    const parent = recs.map((_, i) => i);
+    const find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+    for (let i = 0; i < recs.length; i++) {
+      for (let j = i + 1; j < recs.length; j++) {
+        if (overlapFraction(points[i].distanceTo(points[j])) > MERGE_OVERLAP) parent[find(i)] = find(j);
+      }
+    }
+    const groups = new Map();
+    recs.forEach((rec, i) => {
+      const root = find(i);
+      if (!groups.has(root)) groups.set(root, []);
+      groups.get(root).push(rec);
+    });
+    return [...groups.values()];
+  }
+
+  function showDevice(rec) {
+    if (map.hasLayer(rec.marker)) return;
+    rec.marker.addTo(map);
+    rec.marker.setIcon(makeIcon(rec.data)); // the status may have changed while it was hidden
+    if (state.moving) rec.marker.dragging.enable();
+    else rec.marker.dragging.disable();
+  }
+
+  function clusterNames(cluster) {
+    return cluster.ids.map((id) => state.devices.get(id).data.name).join(" + ");
+  }
+
+  // One ring segment per device, each in that device's own status colour.
+  function makeClusterIcon(cluster) {
+    const members = cluster.ids.map((id) => state.devices.get(id).data);
+    const n = members.length;
+    const stops = members
+      .map((d, i) => `${statusColor(statusClass(d))} ${((i / n) * 100).toFixed(2)}% ${(((i + 1) / n) * 100).toFixed(2)}%`)
+      .join(", ");
+    return L.divIcon({
+      className: "dev dev-cluster",
+      html: `<div class="dev-badge cluster" style="background: conic-gradient(${stops})"><span class="disc">${ICONS.access_point}</span></div>
+        <div class="dev-label">${esc(clusterNames(cluster))}</div>`,
+      iconSize: [48, 48],
+      iconAnchor: [24, 24],
+    });
+  }
+
+  function refreshCluster(cluster) {
+    cluster.marker.setIcon(makeClusterIcon(cluster));
+    markSelected();
+  }
+
+  // Show a merged icon instead of overlapping device icons. While moving devices or drawing
+  // links every device is shown on its own, so each one can be reached.
+  function rebuildClusters() {
+    if (!map) return;
+    for (const cluster of state.clusters) cluster.marker.remove();
+    state.clusters = [];
+    state.clusterOf = new Map();
+    const recs = [...state.devices.values()];
+    const groups = state.moving || state.linking ? recs.map((rec) => [rec]) : groupOverlapping(recs);
+    for (const group of groups) {
+      if (group.length === 1) {
+        showDevice(group[0]);
+        continue;
+      }
+      group.forEach((rec) => rec.marker.remove());
+      const ids = group.map((rec) => rec.data.id).sort((a, b) => a - b);
+      const lat = group.reduce((sum, rec) => sum + rec.data.lat, 0) / group.length;
+      const lng = group.reduce((sum, rec) => sum + rec.data.lng, 0) / group.length;
+      const cluster = { ids, latlng: L.latLng(lat, lng), marker: null };
+      cluster.marker = L.marker(cluster.latlng, { riseOnHover: true }).addTo(map);
+      cluster.marker.setIcon(makeClusterIcon(cluster));
+      cluster.marker.getElement().title = clusterNames(cluster);
+      cluster.marker.on("click", () => onClusterClick(cluster));
+      state.clusters.push(cluster);
+      ids.forEach((id) => state.clusterOf.set(id, cluster));
+    }
+    markSelected();
+    markPick();
+    moveLinks(null);
+  }
+
+  // Zoom in on the merged devices; when zooming cannot separate them, list them instead.
+  function onClusterClick(cluster) {
+    if (state.adding) return;
+    const bounds = L.latLngBounds(cluster.ids.map((id) => state.devices.get(id).marker.getLatLng()));
+    const padding = L.point(90, 90);
+    const target = Math.min(map.getBoundsZoom(bounds, false, padding), map.getMaxZoom());
+    if (target > map.getZoom()) map.fitBounds(bounds, { padding, maxZoom: map.getMaxZoom() });
+    else showCluster(cluster.ids);
+  }
+
+  function showCluster(ids) {
+    clearGhost();
+    state.panelMode = "cluster";
+    state.panelIds = ids;
+    panel.hidden = false;
+    const rows = ids
+      .map((id) => state.devices.get(id).data)
+      .map(
+        (d) => `<li><button type="button" class="member st-${statusClass(d)}" data-id="${d.id}">
+          <span class="dot"></span><span><b>${esc(d.name)}</b><small>${esc(d.ip)} &middot; ${esc(typeLabel(d.type))}</small></span></button></li>`
+      )
+      .join("");
+    panel.innerHTML = `
+      <div class="panel-head">
+        <h2>${ids.length} devices at this spot</h2>
+        <button type="button" class="icon-btn" data-close aria-label="Close panel">&times;</button>
+      </div>
+      <ul class="members">${rows}</ul>`;
+    panel.querySelector("[data-close]").onclick = closePanel;
+    panel.querySelectorAll(".member").forEach((button) => {
+      button.onclick = () => select(Number(button.dataset.id));
+    });
+  }
+
   // ---- modes ---------------------------------------------------------------
 
   function setAdding(on) {
@@ -171,13 +308,15 @@
     state.moving = on;
     btnMove.setAttribute("aria-pressed", String(on));
     $("#map").classList.toggle("moving", on);
-    for (const { marker } of state.devices.values()) {
-      if (on) marker.dragging.enable();
-      else marker.dragging.disable();
-    }
     if (on) {
       setAdding(false);
       setLinking(false);
+    }
+    rebuildClusters(); // every device is shown on its own while moving
+    for (const { marker } of state.devices.values()) {
+      if (!marker.dragging) continue;
+      if (on) marker.dragging.enable();
+      else marker.dragging.disable();
     }
     refreshHint();
   }
@@ -192,6 +331,7 @@
       setAdding(false);
       setMoving(false);
     }
+    rebuildClusters(); // every device is shown on its own while linking
     refreshHint();
   }
 
@@ -349,12 +489,14 @@
           rec.marker.setIcon(makeIcon(rec.data));
           markSelected();
           styleLinks();
+          rebuildClusters();
           showDetails(id);
         } else {
           const created = await api("/devices", { method: "POST", body: { ...body, lat: latlng.lat, lng: latlng.lng } });
           clearGhost();
           addDevice(created);
           refreshCount();
+          rebuildClusters();
           select(created.id);
         }
       } catch (e) {
@@ -394,6 +536,7 @@
       }
       closePanel();
       refreshCount();
+      rebuildClusters();
     } catch (err) {
       toast(`Could not delete the device. ${err.message}`, true);
     }
@@ -408,6 +551,7 @@
     degraded3: "--st-d3",
     down: "--st-down",
     unknown: "--st-unknown",
+    paused: "--st-paused",
   };
   const LINK_FALLBACK = {
     up: "#2f9e5b",
@@ -416,8 +560,9 @@
     degraded3: "#d9531e",
     down: "#d32f3a",
     unknown: "#8a97a0",
+    paused: "#c3cacf",
   };
-  const linkColor = (status) =>
+  const statusColor = (status) =>
     getComputedStyle(document.documentElement).getPropertyValue(LINK_VAR[status]).trim() || LINK_FALLBACK[status];
 
   const endpoints = (l) => [state.devices.get(l.device_a), state.devices.get(l.device_b)];
@@ -462,12 +607,12 @@
     return rec;
   }
 
-  function styleLink(rec) {
+  function styleLink(rec, width = Number(rec.data.width) || 5) {
     const selected = state.selectedLinkId === rec.data.id;
     rec.line.setStyle({
-      color: linkColor(linkStatus(rec.data)),
-      dashArray: rec.data.style === "dashed" ? "10 8" : null,
-      weight: selected ? 8 : 5,
+      color: statusColor(linkStatus(rec.data)),
+      dashArray: rec.data.style === "dashed" ? `${width * 2} ${Math.round(width * 1.6)}` : null,
+      weight: selected ? width + 3 : width,
       opacity: selected ? 1 : 0.9,
     });
     rec.line.unbindTooltip();
@@ -490,7 +635,15 @@
     for (const rec of list) {
       if (deviceId !== null && rec.data.device_a !== deviceId && rec.data.device_b !== deviceId) continue;
       const [a, b] = endpoints(rec.data);
-      if (a && b) rec.line.setLatLngs([a.marker.getLatLng(), b.marker.getLatLng()]);
+      if (!a || !b) continue;
+      const ca = state.clusterOf.get(a.data.id);
+      if (ca && ca === state.clusterOf.get(b.data.id)) {
+        rec.line.remove(); // both ends are inside the same merged icon
+        continue;
+      }
+      if (!map.hasLayer(rec.line)) rec.line.addTo(map);
+      const spot = (r) => state.clusterOf.get(r.data.id)?.latlng ?? r.marker.getLatLng();
+      rec.line.setLatLngs([spot(a), spot(b)]);
     }
   }
 
@@ -550,6 +703,8 @@
         <label class="field"><span>Label</span>
           <input name="label" maxlength="80" autocomplete="off" placeholder="for example: fiber 1G" value="${esc(l.label)}"></label>
         <fieldset class="types styles"><legend>Line</legend>${style("solid", "Solid", "0")}${style("dashed", "Dashed", "7 6")}</fieldset>
+        <label class="field"><span>Thickness: <output>${l.width || 5}</output> px</span>
+          <input type="range" name="width" min="1" max="12" step="1" value="${l.width || 5}"></label>
         <p class="err" role="alert" hidden></p>
         <div class="row">
           <button type="submit" class="primary">Save changes</button>
@@ -559,6 +714,10 @@
     const form = panel.querySelector("#link-form");
     const err = form.querySelector(".err");
     form.querySelector("[data-close]").onclick = closePanel;
+    form.elements.width.addEventListener("input", () => {
+      form.querySelector("output").textContent = form.elements.width.value;
+      styleLink(rec, Number(form.elements.width.value)); // live preview until saved
+    });
     form.querySelector("[data-delete]").onclick = async () => {
       if (!confirm(`Delete the link between "${a.data.name}" and "${b.data.name}"?`)) return;
       try {
@@ -574,7 +733,11 @@
       ev.preventDefault();
       err.hidden = true;
       try {
-        const body = { label: form.elements.label.value.trim(), style: form.elements.style.value };
+        const body = {
+          label: form.elements.label.value.trim(),
+          style: form.elements.style.value,
+          width: Number(form.elements.width.value),
+        };
         Object.assign(rec.data, await api(`/links/${id}`, { method: "PATCH", body }));
         styleLink(rec);
         showLink(id);
@@ -634,6 +797,9 @@
     const badge = el && el.querySelector(".dev-badge");
     if (badge) badge.className = `dev-badge st-${statusClass(rec.data)}`;
     styleLinksOf(id);
+    const cluster = state.clusterOf.get(id);
+    if (cluster) refreshCluster(cluster);
+    if (state.panelMode === "cluster" && state.panelIds.includes(id)) showCluster(state.panelIds);
     if (state.selectedId === id && state.panelMode === "details") showDetails(id);
   }
 
@@ -755,7 +921,7 @@
       if (state.adding) {
         setAdding(false);
         startCreate(e.latlng.wrap());
-      } else if (state.panelMode === "details" || state.panelMode === "link") {
+      } else if (state.panelMode === "details" || state.panelMode === "link" || state.panelMode === "cluster") {
         closePanel();
       }
     });
@@ -777,6 +943,8 @@
       map.fitBounds(L.latLngBounds(devices.map((d) => [d.lat, d.lng])), { padding: [80, 80], maxZoom: 18 });
     }
     refreshCount();
+    rebuildClusters();
+    map.on("zoomend", rebuildClusters);
     connectWs();
   }
 

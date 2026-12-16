@@ -203,6 +203,28 @@ button:disabled { opacity: .6; cursor: default; }
   pointer-events: none;
 }
 
+/* merged icons: several devices that overlap on the map */
+.dev-badge.cluster { width: 48px; height: 48px; padding: 5px; border: 0; }
+.dev-badge .disc { display: grid; place-items: center; width: 100%; height: 100%; border-radius: 50%; background: #fff; }
+.dev-badge.cluster svg { width: 22px; height: 22px; }
+.dev-cluster .dev-label {
+  top: 53px;
+  width: max-content;
+  max-width: 240px;
+  white-space: normal;
+  text-align: center;
+  text-overflow: clip;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+}
+.members { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.member { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; }
+.member .dot { flex: none; width: 12px; height: 12px; border-radius: 50%; background: var(--st); }
+.member small { display: block; color: var(--muted); font-variant-numeric: tabular-nums; }
+.field input[type="range"] { padding: 0; border: 0; background: none; }
+
 .st-unknown { --st: var(--st-unknown); }
 .st-up { --st: var(--st-up); }
 .st-degraded1 { --st: var(--st-d1); }
