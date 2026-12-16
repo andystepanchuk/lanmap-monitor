@@ -69,6 +69,8 @@ CREATE TABLE IF NOT EXISTS links (
     CHECK (device_a <> device_b)
 );
 
+CREATE UNIQUE INDEX IF NOT EXISTS idx_links_pair ON links (device_a, device_b);
+
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL

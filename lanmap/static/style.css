@@ -12,6 +12,7 @@
   --st-d3: #d9531e;
   --st-down: #d32f3a;
   --st-paused: #c3cacf;
+  --dev-opacity: 0.5; /* how solid the device icons are; lower = more of the map shows through */
 }
 
 * { box-sizing: border-box; }
@@ -159,6 +160,8 @@ button:disabled { opacity: .6; cursor: default; }
 .type { position: relative; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 8px 2px 6px; border: 1px solid var(--line); border-radius: 6px; background: #fff; cursor: pointer; text-align: center; }
 .type input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
 .type svg { width: 22px; height: 22px; }
+.styles { grid-template-columns: repeat(2, 1fr); }
+.styles .type svg { width: 48px; height: 10px; }
 .type .lbl { font-size: 11px; line-height: 1.2; color: var(--muted); }
 .type:has(input:checked) { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 .type:has(input:checked) .lbl { color: var(--ink); font-weight: 500; }
@@ -179,9 +182,11 @@ button:disabled { opacity: .6; cursor: default; }
   border: 4px solid var(--st, var(--st-unknown));
   color: var(--ink);
   box-shadow: 0 1px 5px rgba(0, 0, 0, .55);
+  opacity: var(--dev-opacity);
 }
+.dev:hover .dev-badge, .dev.sel .dev-badge, .dev.pick .dev-badge { opacity: 1; }
 .dev-badge svg { width: 20px; height: 20px; }
-.dev.sel .dev-badge { box-shadow: 0 0 0 3px #fff, 0 0 0 6px var(--accent); }
+.dev.sel .dev-badge, .dev.pick .dev-badge { box-shadow: 0 0 0 3px #fff, 0 0 0 6px var(--accent); }
 .dev-label {
   position: absolute;
   top: 45px; left: 50%;
@@ -197,7 +202,6 @@ button:disabled { opacity: .6; cursor: default; }
   text-overflow: ellipsis;
   pointer-events: none;
 }
-.zoom-far .dev-label { display: none; }
 
 .st-unknown { --st: var(--st-unknown); }
 .st-up { --st: var(--st-up); }

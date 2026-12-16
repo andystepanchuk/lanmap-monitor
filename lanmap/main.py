@@ -6,12 +6,12 @@ import ipaddress
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from . import db
 from .monitor import Engine, Hub
@@ -99,6 +99,34 @@ class DevicePatch(BaseModel):
         return _clean_ip(value)
 
 
+class LinkCreate(BaseModel):
+    device_a: int
+    device_b: int
+    label: str = Field(default="", max_length=80)
+    style: Literal["solid", "dashed"] = "solid"
+
+    @model_validator(mode="after")
+    def different_devices(self):
+        if self.device_a == self.device_b:
+            raise ValueError("Choose two different devices")
+        return self
+
+    @field_validator("label")
+    @classmethod
+    def strip_label(cls, value):
+        return value.strip()
+
+
+class LinkPatch(BaseModel):
+    label: Optional[str] = Field(default=None, max_length=80)
+    style: Optional[Literal["solid", "dashed"]] = None
+
+    @field_validator("label")
+    @classmethod
+    def strip_label(cls, value):
+        return value if value is None else value.strip()
+
+
 # --- helpers --------------------------------------------------------------
 
 def _device(row) -> dict:
@@ -179,6 +207,50 @@ def delete_device(device_id: int):
     with db.connect() as conn:
         _get_or_404(conn, device_id)
         conn.execute("DELETE FROM devices WHERE id = ?", (device_id,))
+    return Response(status_code=204)
+
+
+@app.get("/api/links")
+def list_links():
+    with db.connect() as conn:
+        rows = conn.execute("SELECT * FROM links ORDER BY id").fetchall()
+    return [dict(r) for r in rows]
+
+
+@app.post("/api/links", status_code=201)
+def create_link(body: LinkCreate):
+    a, b = sorted((body.device_a, body.device_b))  # one link per pair, whatever the direction
+    with db.connect() as conn:
+        for device_id in (a, b):
+            if conn.execute("SELECT 1 FROM devices WHERE id = ?", (device_id,)).fetchone() is None:
+                raise HTTPException(422, f"Device {device_id} does not exist")
+        if conn.execute("SELECT 1 FROM links WHERE device_a = ? AND device_b = ?", (a, b)).fetchone():
+            raise HTTPException(409, "These two devices are already linked.")
+        cur = conn.execute(
+            "INSERT INTO links (device_a, device_b, label, style) VALUES (?, ?, ?, ?)",
+            (a, b, body.label, body.style),
+        )
+        return dict(conn.execute("SELECT * FROM links WHERE id = ?", (cur.lastrowid,)).fetchone())
+
+
+@app.patch("/api/links/{link_id}")
+def update_link(link_id: int, body: LinkPatch):
+    changes = {k: v for k, v in body.model_dump(exclude_unset=True).items() if v is not None}
+    with db.connect() as conn:
+        if conn.execute("SELECT 1 FROM links WHERE id = ?", (link_id,)).fetchone() is None:
+            raise HTTPException(404, "Link not found")
+        if changes:
+            assignments = ", ".join(f"{column} = ?" for column in changes)
+            conn.execute(f"UPDATE links SET {assignments} WHERE id = ?", (*changes.values(), link_id))
+        return dict(conn.execute("SELECT * FROM links WHERE id = ?", (link_id,)).fetchone())
+
+
+@app.delete("/api/links/{link_id}", status_code=204)
+def delete_link(link_id: int):
+    with db.connect() as conn:
+        if conn.execute("SELECT 1 FROM links WHERE id = ?", (link_id,)).fetchone() is None:
+            raise HTTPException(404, "Link not found")
+        conn.execute("DELETE FROM links WHERE id = ?", (link_id,))
     return Response(status_code=204)
 
 

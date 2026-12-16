@@ -23,6 +23,11 @@
     adding: false,
     moving: false,
     ghost: null,
+    links: new Map(), // id -> { data, line }
+    selectedLinkId: null,
+    linking: false,
+    linkFrom: null, // device id picked as the first end of a new link
+    linkPreview: null,
     status: new Map(), // device id -> latest status from the server
     cycle: {}, // summary chip -> index of the device shown last
   };
@@ -33,6 +38,7 @@
   const toastEl = $("#toast");
   const btnAdd = $("#btn-add");
   const btnMove = $("#btn-move");
+  const btnLink = $("#btn-link");
   let map;
   let layers;
 
@@ -81,6 +87,10 @@
   function refreshHint() {
     let text = "";
     if (state.adding) text = "Click the map to place the device. Press Esc to cancel.";
+    else if (state.linking)
+      text = state.linkFrom
+        ? "Now click the second device. Press Esc to cancel."
+        : "Click the first device, then the second. Press Esc to stop.";
     else if (state.moving) text = "Drag a device to a new position. Choose Move devices again when done.";
     else if (state.devices.size === 0 && !state.ghost) text = "Find your site with the search box, then choose Add device.";
     hint.textContent = text;
@@ -126,8 +136,10 @@
 
     marker.on("click", () => {
       if (state.adding) return;
+      if (state.linking) return pickForLink(data.id);
       select(data.id);
     });
+    marker.on("drag", () => moveLinks(data.id));
     marker.on("dragend", async () => {
       const p = marker.getLatLng().wrap();
       try {
@@ -135,6 +147,7 @@
         if (state.selectedId === data.id && state.panelMode === "details") showDetails(data.id);
       } catch (err) {
         marker.setLatLng([rec.data.lat, rec.data.lng]);
+        moveLinks(data.id);
         toast(`Could not move the device. ${err.message}`, true);
       }
     });
@@ -147,7 +160,10 @@
     state.adding = on;
     btnAdd.setAttribute("aria-pressed", String(on));
     $("#map").classList.toggle("adding", on);
-    if (on) setMoving(false);
+    if (on) {
+      setMoving(false);
+      setLinking(false);
+    }
     refreshHint();
   }
 
@@ -159,8 +175,38 @@
       if (on) marker.dragging.enable();
       else marker.dragging.disable();
     }
-    if (on) setAdding(false);
+    if (on) {
+      setAdding(false);
+      setLinking(false);
+    }
     refreshHint();
+  }
+
+  function setLinking(on) {
+    state.linking = on;
+    btnLink.setAttribute("aria-pressed", String(on));
+    state.linkFrom = null;
+    clearLinkPreview();
+    markPick();
+    if (on) {
+      setAdding(false);
+      setMoving(false);
+    }
+    refreshHint();
+  }
+
+  function clearLinkPreview() {
+    if (state.linkPreview) {
+      state.linkPreview.remove();
+      state.linkPreview = null;
+    }
+  }
+
+  function markPick() {
+    for (const [id, rec] of state.devices) {
+      const el = rec.marker.getElement();
+      if (el) el.classList.toggle("pick", id === state.linkFrom);
+    }
   }
 
   // ---- panel ---------------------------------------------------------------
@@ -169,9 +215,11 @@
     panel.hidden = true;
     panel.innerHTML = "";
     state.selectedId = null;
+    state.selectedLinkId = null;
     state.panelMode = null;
     clearGhost();
     markSelected();
+    styleLinks();
     refreshHint();
   }
 
@@ -185,6 +233,8 @@
   function select(id) {
     clearGhost();
     state.selectedId = id;
+    state.selectedLinkId = null;
+    styleLinks();
     markSelected();
     showDetails(id);
   }
@@ -298,6 +348,7 @@
           Object.assign(rec.data, await api(`/devices/${id}`, { method: "PATCH", body }));
           rec.marker.setIcon(makeIcon(rec.data));
           markSelected();
+          styleLinks();
           showDetails(id);
         } else {
           const created = await api("/devices", { method: "POST", body: { ...body, lat: latlng.lat, lng: latlng.lng } });
@@ -335,11 +386,203 @@
       rec.marker.remove();
       state.devices.delete(id);
       state.status.delete(id);
+      for (const [linkId, link] of [...state.links]) {
+        if (link.data.device_a === id || link.data.device_b === id) {
+          link.line.remove();
+          state.links.delete(linkId);
+        }
+      }
       closePanel();
       refreshCount();
     } catch (err) {
       toast(`Could not delete the device. ${err.message}`, true);
     }
+  }
+
+  // ---- links ---------------------------------------------------------------
+
+  const LINK_VAR = {
+    up: "--st-up",
+    degraded1: "--st-d1",
+    degraded2: "--st-d2",
+    degraded3: "--st-d3",
+    down: "--st-down",
+    unknown: "--st-unknown",
+  };
+  const LINK_FALLBACK = {
+    up: "#2f9e5b",
+    degraded1: "#e3c21f",
+    degraded2: "#f08a24",
+    degraded3: "#d9531e",
+    down: "#d32f3a",
+    unknown: "#8a97a0",
+  };
+  const linkColor = (status) =>
+    getComputedStyle(document.documentElement).getPropertyValue(LINK_VAR[status]).trim() || LINK_FALLBACK[status];
+
+  const endpoints = (l) => [state.devices.get(l.device_a), state.devices.get(l.device_b)];
+
+  // A link has no checks of its own: it takes the worse state of its two devices.
+  // down > degraded (worst level) > not checked / not monitored > up
+  function linkStatus(l) {
+    const [a, b] = endpoints(l);
+    if (!a || !b) return "unknown";
+    const classes = [statusClass(a.data), statusClass(b.data)];
+    if (classes.includes("down")) return "down";
+    const degraded = classes.filter((c) => c.startsWith("degraded")).sort().pop();
+    if (degraded) return degraded;
+    return classes.every((c) => c === "up") ? "up" : "unknown";
+  }
+
+  function linkStatusText(l) {
+    const status = linkStatus(l);
+    const names = (test) =>
+      endpoints(l)
+        .filter((rec) => rec && test(statusClass(rec.data)))
+        .map((rec) => rec.data.name)
+        .join(" and ");
+    if (status === "up") return "Up";
+    if (status === "down") return `Down: ${names((c) => c === "down")} not answering`;
+    if (status.startsWith("degraded")) return `Degraded: ${names((c) => c.startsWith("degraded"))}`;
+    return "Not checked yet";
+  }
+
+  function addLink(data) {
+    const line = L.polyline([], { weight: 5, opacity: 0.9, bubblingMouseEvents: false });
+    line.addTo(map);
+    const rec = { data, line };
+    state.links.set(data.id, rec);
+    line.on("click", (e) => {
+      if (state.adding) return map.fire("click", { latlng: e.latlng });
+      if (state.linking) return;
+      selectLink(data.id);
+    });
+    moveLinks(null, rec);
+    styleLink(rec);
+    return rec;
+  }
+
+  function styleLink(rec) {
+    const selected = state.selectedLinkId === rec.data.id;
+    rec.line.setStyle({
+      color: linkColor(linkStatus(rec.data)),
+      dashArray: rec.data.style === "dashed" ? "10 8" : null,
+      weight: selected ? 8 : 5,
+      opacity: selected ? 1 : 0.9,
+    });
+    rec.line.unbindTooltip();
+    if (rec.data.label) rec.line.bindTooltip(esc(rec.data.label), { sticky: true });
+  }
+
+  function styleLinks() {
+    for (const rec of state.links.values()) styleLink(rec);
+  }
+
+  function styleLinksOf(deviceId) {
+    for (const rec of state.links.values()) {
+      if (rec.data.device_a === deviceId || rec.data.device_b === deviceId) styleLink(rec);
+    }
+  }
+
+  // Keep the lines attached to their devices (also while a device is being dragged).
+  function moveLinks(deviceId, only) {
+    const list = only ? [only] : [...state.links.values()];
+    for (const rec of list) {
+      if (deviceId !== null && rec.data.device_a !== deviceId && rec.data.device_b !== deviceId) continue;
+      const [a, b] = endpoints(rec.data);
+      if (a && b) rec.line.setLatLngs([a.marker.getLatLng(), b.marker.getLatLng()]);
+    }
+  }
+
+  async function pickForLink(id) {
+    if (state.linkFrom === null) {
+      state.linkFrom = id;
+      state.linkPreview = L.polyline([], { color: "#ffffff", weight: 3, dashArray: "4 8", interactive: false }).addTo(map);
+      state.linkPreview.setLatLngs([state.devices.get(id).marker.getLatLng(), state.devices.get(id).marker.getLatLng()]);
+    } else if (state.linkFrom === id) {
+      state.linkFrom = null; // clicked the same device again: start over
+      clearLinkPreview();
+    } else {
+      const from = state.linkFrom;
+      state.linkFrom = null;
+      clearLinkPreview();
+      try {
+        const created = await api("/links", { method: "POST", body: { device_a: from, device_b: id } });
+        addLink(created);
+      } catch (err) {
+        toast(err.message, true);
+      }
+    }
+    markPick();
+    refreshHint();
+  }
+
+  function selectLink(id) {
+    clearGhost();
+    state.selectedId = null;
+    state.selectedLinkId = id;
+    markSelected();
+    styleLinks();
+    showLink(id);
+  }
+
+  function showLink(id) {
+    const rec = state.links.get(id);
+    if (!rec) return closePanel();
+    const l = rec.data;
+    const [a, b] = endpoints(l);
+    state.panelMode = "link";
+    panel.hidden = false;
+    const style = (value, label, dash) => `<label class="type"><input type="radio" name="style" value="${value}"${l.style === value ? " checked" : ""}>
+      <svg viewBox="0 0 48 10" aria-hidden="true"><path d="M2 5h44" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-dasharray="${dash}"/></svg>
+      <span class="lbl">${label}</span></label>`;
+    panel.innerHTML = `
+      <form id="link-form" novalidate>
+        <div class="panel-head">
+          <h2>Link</h2>
+          <button type="button" class="icon-btn" data-close aria-label="Close panel">&times;</button>
+        </div>
+        <p class="status st-${linkStatus(l)}"><span class="dot"></span>${esc(linkStatusText(l))}</p>
+        <dl class="facts">
+          <dt>From</dt><dd>${esc(a.data.name)}</dd>
+          <dt>To</dt><dd>${esc(b.data.name)}</dd>
+        </dl>
+        <label class="field"><span>Label</span>
+          <input name="label" maxlength="80" autocomplete="off" placeholder="for example: fiber 1G" value="${esc(l.label)}"></label>
+        <fieldset class="types styles"><legend>Line</legend>${style("solid", "Solid", "0")}${style("dashed", "Dashed", "7 6")}</fieldset>
+        <p class="err" role="alert" hidden></p>
+        <div class="row">
+          <button type="submit" class="primary">Save changes</button>
+          <button type="button" class="danger" data-delete>Delete link</button>
+        </div>
+      </form>`;
+    const form = panel.querySelector("#link-form");
+    const err = form.querySelector(".err");
+    form.querySelector("[data-close]").onclick = closePanel;
+    form.querySelector("[data-delete]").onclick = async () => {
+      if (!confirm(`Delete the link between "${a.data.name}" and "${b.data.name}"?`)) return;
+      try {
+        await api(`/links/${id}`, { method: "DELETE" });
+        rec.line.remove();
+        state.links.delete(id);
+        closePanel();
+      } catch (e) {
+        toast(`Could not delete the link. ${e.message}`, true);
+      }
+    };
+    form.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      err.hidden = true;
+      try {
+        const body = { label: form.elements.label.value.trim(), style: form.elements.style.value };
+        Object.assign(rec.data, await api(`/links/${id}`, { method: "PATCH", body }));
+        styleLink(rec);
+        showLink(id);
+      } catch (e) {
+        err.textContent = e.message;
+        err.hidden = false;
+      }
+    });
   }
 
   // ---- live status ---------------------------------------------------------
@@ -390,6 +633,7 @@
     const el = rec.marker.getElement();
     const badge = el && el.querySelector(".dev-badge");
     if (badge) badge.className = `dev-badge st-${statusClass(rec.data)}`;
+    styleLinksOf(id);
     if (state.selectedId === id && state.panelMode === "details") showDetails(id);
   }
 
@@ -422,6 +666,7 @@
         state.status = new Map(Object.entries(msg.devices).map(([id, st]) => [Number(id), st]));
         applyEngine(msg.engine);
         for (const id of state.devices.keys()) applyStatus(id);
+        styleLinks();
         updateSummary();
       } else if (msg.type === "status") {
         state.status.set(msg.id, msg.status);
@@ -474,9 +719,14 @@
   // ---- start-up ----------------------------------------------------------------------
 
   async function init() {
-    let devices, settings;
+    let devices, settings, links;
     try {
-      [state.types, devices, settings] = await Promise.all([api("/device-types"), api("/devices"), api("/settings")]);
+      [state.types, devices, settings, links] = await Promise.all([
+        api("/device-types"),
+        api("/devices"),
+        api("/settings"),
+        api("/links"),
+      ]);
     } catch (err) {
       toast(`Could not load data from the server. ${err.message}`, true);
       return;
@@ -501,18 +751,23 @@
       const c = map.getCenter();
       queueSave("map_view", JSON.stringify({ lat: c.lat, lng: c.lng, zoom: map.getZoom() }));
     });
-    const updateZoomClass = () => document.body.classList.toggle("zoom-far", map.getZoom() < 16);
-    map.on("zoomend", updateZoomClass);
     map.on("click", (e) => {
       if (state.adding) {
         setAdding(false);
         startCreate(e.latlng.wrap());
-      } else if (state.panelMode === "details") {
+      } else if (state.panelMode === "details" || state.panelMode === "link") {
         closePanel();
+      }
+    });
+    map.on("mousemove", (e) => {
+      if (state.linkPreview && state.linkFrom) {
+        const from = state.devices.get(state.linkFrom).marker.getLatLng();
+        state.linkPreview.setLatLngs([from, e.latlng]);
       }
     });
 
     for (const d of devices) addDevice(d);
+    for (const l of links) addLink(l);
 
     let view = null;
     try { view = JSON.parse(settings.map_view); } catch (_) { /* none saved */ }
@@ -521,7 +776,6 @@
     } else if (devices.length) {
       map.fitBounds(L.latLngBounds(devices.map((d) => [d.lat, d.lng])), { padding: [80, 80], maxZoom: 18 });
     }
-    updateZoomClass();
     refreshCount();
     connectWs();
   }
@@ -542,6 +796,7 @@
   });
   btnAdd.addEventListener("click", () => setAdding(!state.adding));
   btnMove.addEventListener("click", () => setMoving(!state.moving));
+  btnLink.addEventListener("click", () => setLinking(!state.linking));
   $("#search").addEventListener("submit", (e) => {
     e.preventDefault();
     const text = $("#q").value.trim();
@@ -550,6 +805,7 @@
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
     if (state.adding) setAdding(false);
+    else if (state.linking) setLinking(false);
     else if (state.panelMode) closePanel();
   });
 

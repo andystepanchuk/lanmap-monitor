@@ -67,3 +67,46 @@ def test_status_and_websocket_snapshot(client):
     with client.websocket_connect("/ws") as ws:
         message = ws.receive_json()
     assert message["type"] == "snapshot" and message["devices"] == {}
+
+
+def make_devices(client, n=3):
+    ids = []
+    for i in range(n):
+        body = {**DEVICE, "name": f"Device {i}", "ip": f"10.0.0.{i + 1}"}
+        ids.append(client.post("/api/devices", json=body).json()["id"])
+    return ids
+
+
+def test_link_lifecycle(client):
+    a, b, c = make_devices(client)
+    created = client.post("/api/links", json={"device_a": b, "device_b": a, "label": " fiber 1G "})
+    assert created.status_code == 201
+    link = created.json()
+    assert (link["device_a"], link["device_b"]) == (a, b)  # stored in a fixed order
+    assert link["label"] == "fiber 1G" and link["style"] == "solid"
+
+    updated = client.patch(f"/api/links/{link['id']}", json={"style": "dashed", "label": ""}).json()
+    assert updated["style"] == "dashed" and updated["label"] == ""
+
+    assert len(client.get("/api/links").json()) == 1
+    assert client.delete(f"/api/links/{link['id']}").status_code == 204
+    assert client.get("/api/links").json() == []
+    assert client.delete(f"/api/links/{link['id']}").status_code == 404
+
+
+def test_link_rules(client):
+    a, b, _ = make_devices(client)
+    assert client.post("/api/links", json={"device_a": a, "device_b": a}).status_code == 422
+    assert client.post("/api/links", json={"device_a": a, "device_b": 999}).status_code == 422
+    assert client.post("/api/links", json={"device_a": a, "device_b": b, "style": "wavy"}).status_code == 422
+    assert client.post("/api/links", json={"device_a": a, "device_b": b}).status_code == 201
+    assert client.post("/api/links", json={"device_a": b, "device_b": a}).status_code == 409
+
+
+def test_deleting_a_device_removes_its_links(client):
+    a, b, c = make_devices(client)
+    client.post("/api/links", json={"device_a": a, "device_b": b})
+    client.post("/api/links", json={"device_a": b, "device_b": c})
+    client.delete(f"/api/devices/{a}")
+    remaining = client.get("/api/links").json()
+    assert [(l["device_a"], l["device_b"]) for l in remaining] == [(b, c)]

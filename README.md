@@ -1,7 +1,7 @@
 # LAN Map Monitor
 
-Milestones 1-3: the map with your devices, and the monitoring engine that pings them and
-colours their icons live. Links, the profile editor and history views follow.
+Milestones 1-4: the map with your devices, the monitoring engine that pings them and
+colours their icons live, and links between devices. The profile editor and history views follow.
 
 ## Run (Windows)
 
@@ -24,9 +24,21 @@ Environment variables: `LANMAP_HOST` (default `127.0.0.1`), `LANMAP_PORT` (defau
 1. Type a place or `lat, lng` in the search box to move the map to your site.
 2. **Add device**, click the map, fill in name, IP address and type, then **Add device** again to save.
 3. Click a device to see its status and details, edit or delete it.
-4. **Move devices** switches dragging on; switch it off when done.
-5. The chips in the top bar count devices that are down, degraded and up. Click one to fly to the
+4. **Add link**, then click the first device and the second one. Stay in link mode to draw more
+   links; press Esc to leave it. Click a line to give it a label, make it dashed, or delete it.
+5. **Move devices** switches dragging on; switch it off when done. Links follow their devices.
+6. The chips in the top bar count devices that are down, degraded and up. Click one to fly to the
    next device in that group.
+
+Device names are always shown under the icons. The icons are 50% transparent so the map stays
+visible; they become solid when you point at them or select them. To change this, edit
+`--dev-opacity` at the top of `lanmap/static/style.css`.
+
+## Links
+
+A link has no checks of its own. Its colour is the worse state of the two devices it connects:
+red if either is down, otherwise the worst degraded level, grey if a device is not checked yet or
+not monitored, green if both are up. There is one link per pair of devices.
 
 ## How monitoring works
 
