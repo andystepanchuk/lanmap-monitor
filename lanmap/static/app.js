@@ -28,6 +28,9 @@
     linking: false,
     linkFrom: null, // device id picked as the first end of a new link
     linkPreview: null,
+    profiles: [], // ping presets
+    profileSel: null, // preset shown in the dialog: its id, or "new"
+    profileDraft: null, // values of a preset that is not saved yet
     clusters: [], // merged icons: { ids, latlng, marker }
     clusterOf: new Map(), // device id -> its cluster
     panelIds: [], // devices listed in the open cluster panel
@@ -43,6 +46,8 @@
   const btnMove = $("#btn-move");
   const btnLink = $("#btn-link");
   const btnFold = $("#btn-fold");
+  const btnProfiles = $("#btn-profiles");
+  const modal = $("#profiles-modal");
   const sidebar = $("#sidebar");
   let map;
   let layers;
@@ -52,11 +57,31 @@
 
   // ---- API ---------------------------------------------------------------
 
+  const FIELD_LABELS = {
+    interval_s: "Interval",
+    timeout_ms: "Timeout",
+    pings_per_check: "Pings per check",
+    min_replies_for_ok: "Replies for an OK check",
+    fail_threshold: "Failed checks until down",
+    recover_threshold: "OK checks until up again",
+    window_pings: "Pings measured",
+    degraded_loss_1: "Loss level 1",
+    degraded_loss_2: "Loss level 2",
+    degraded_loss_3: "Loss level 3",
+    slow_rtt_ms: "Slow reply limit",
+    tcp_port: "TCP port",
+  };
+
   function formatError(detail) {
     if (typeof detail === "string") return detail;
     if (Array.isArray(detail)) {
       return detail
-        .map((e) => `${e.loc[e.loc.length - 1]}: ${String(e.msg).replace(/^Value error, /, "")}`)
+        .map((e) => {
+          const field = e.loc[e.loc.length - 1];
+          const text = String(e.msg).replace(/^Value error, /, "");
+          const label = FIELD_LABELS[field] || (e.loc.length > 1 ? field : "");
+          return label ? `${label}: ${text}` : text;
+        })
         .join(" ");
     }
     return "Something went wrong.";
@@ -121,7 +146,7 @@
     const status = statusClass(d);
     return L.divIcon({
       className: "dev",
-      html: `<div class="dev-badge st-${status}">${ICONS[d.type] || ICONS.generic}</div><div class="dev-label">${esc(d.name)}</div>`,
+      html: `<div class="dev-badge st-${status}">${ICONS[d.type] || ICONS.generic}</div><div class="dev-label ${toneClass(d)}">${esc(d.name)}</div>`,
       iconSize: [40, 40],
       iconAnchor: [20, 20],
     });
@@ -204,6 +229,13 @@
     else rec.marker.dragging.disable();
   }
 
+  function clusterNamesHtml(cluster) {
+    return cluster.ids
+      .map((id) => state.devices.get(id).data)
+      .map((d) => `<span class="${toneClass(d)}">${esc(d.name)}</span>`)
+      .join(" + ");
+  }
+
   function clusterNames(cluster) {
     return cluster.ids.map((id) => state.devices.get(id).data.name).join(" + ");
   }
@@ -218,7 +250,7 @@
     return L.divIcon({
       className: "dev dev-cluster",
       html: `<div class="dev-badge cluster" style="background: conic-gradient(${stops})"><span class="disc">${ICONS.access_point}</span></div>
-        <div class="dev-label">${esc(clusterNames(cluster))}</div>`,
+        <div class="dev-label">${clusterNamesHtml(cluster)}</div>`,
       iconSize: [48, 48],
       iconAnchor: [24, 24],
     });
@@ -398,6 +430,7 @@
         ${monitorRows(d)}
         <dt>IP address</dt><dd>${esc(d.ip)}</dd>
         <dt>Type</dt><dd>${esc(typeLabel(d.type))}</dd>
+        <dt>Ping preset</dt><dd>${esc(presetLabel(d))}</dd>
         <dt>Position</dt><dd>${d.lat.toFixed(5)}, ${d.lng.toFixed(5)}</dd>
         ${d.notes ? `<dt>Notes</dt><dd>${esc(d.notes).replace(/\n/g, "<br>")}</dd>` : ""}
       </dl>
@@ -437,6 +470,8 @@
         <label class="field"><span>IP address</span>
           <input name="ip" required autocomplete="off" spellcheck="false" placeholder="192.168.1.10" value="${esc(d.ip)}"></label>
         <fieldset class="types"><legend>Type</legend>${options}</fieldset>
+        <label class="field"><span>Ping preset</span>
+          <select name="profile_id">${presetOptions(d.profile_id)}</select></label>
         <label class="field"><span>Notes</span>
           <textarea name="notes" rows="3" maxlength="500">${esc(d.notes)}</textarea></label>
         <label class="check"><input type="checkbox" name="enabled"${d.enabled ? " checked" : ""}> Include in monitoring</label>
@@ -479,6 +514,7 @@
         type: form.elements.type.value || "generic",
         notes: form.elements.notes.value.trim(),
         enabled: form.elements.enabled.checked,
+        profile_id: form.elements.profile_id.value === "" ? null : Number(form.elements.profile_id.value),
       };
       if (!body.name) return showErr("Enter a name for the device.");
       if (!body.ip) return showErr("Enter the device's IP address.");
@@ -773,6 +809,13 @@
     return st.state;
   }
 
+  // Names use four colours: green (up), yellow, orange (degraded 1-2), red (degraded 3 and down).
+  const TONE = { up: "green", degraded1: "yellow", degraded2: "orange", degraded3: "red", down: "red" };
+  function toneClass(d) {
+    const status = statusClass(d);
+    return `tone-${TONE[status] || status}`;
+  }
+
   function statusText(d) {
     const cls = statusClass(d);
     const st = state.status.get(d.id);
@@ -809,6 +852,8 @@
     const el = rec.marker.getElement();
     const badge = el && el.querySelector(".dev-badge");
     if (badge) badge.className = `dev-badge st-${statusClass(rec.data)}`;
+    const label = el && el.querySelector(".dev-label");
+    if (label) label.className = `dev-label ${toneClass(rec.data)}`;
     styleLinksOf(id);
     const cluster = state.clusterOf.get(id);
     if (cluster) refreshCluster(cluster);
@@ -881,6 +926,267 @@
     }
   }
 
+  // ---- ping presets ----------------------------------------------------------------
+
+  const PRESET_DEFAULTS = {
+    name: "",
+    method: "icmp",
+    tcp_port: null,
+    interval_s: 10,
+    timeout_ms: 1000,
+    pings_per_check: 3,
+    min_replies_for_ok: 1,
+    fail_threshold: 3,
+    recover_threshold: 2,
+    window_pings: 30,
+    degraded_loss_1: 10,
+    degraded_loss_2: 30,
+    degraded_loss_3: 50,
+    slow_rtt_ms: null,
+  };
+  const PRESET_KEYS = Object.keys(PRESET_DEFAULTS);
+  const PING_GAP_S = 0.2; // pause between the pings of one check (same as the server)
+
+  const profileById = (id) => state.profiles.find((p) => p.id === id);
+  const defaultProfile = () => state.profiles.find((p) => p.is_default);
+
+  function presetLabel(d) {
+    if (d.profile_id == null) return `Default (${defaultProfile()?.name ?? "?"})`;
+    return profileById(d.profile_id)?.name ?? "?";
+  }
+
+  function presetOptions(selected) {
+    const first = `<option value="">Follow the default (${esc(defaultProfile()?.name ?? "?")})</option>`;
+    return (
+      first +
+      state.profiles
+        .map((p) => `<option value="${p.id}"${p.id === selected ? " selected" : ""}>${esc(p.name)}</option>`)
+        .join("")
+    );
+  }
+
+  async function loadProfiles() {
+    state.profiles = await api("/profiles");
+  }
+
+  function readPreset(form) {
+    const f = form.elements;
+    const num = (name) => (f[name].value.trim() === "" ? null : Number(f[name].value));
+    const method = f.method.value;
+    return {
+      name: f.name.value.trim(),
+      method,
+      tcp_port: method === "tcp" ? num("tcp_port") : null,
+      interval_s: num("interval_s"),
+      timeout_ms: num("timeout_ms"),
+      pings_per_check: num("pings_per_check"),
+      min_replies_for_ok: num("min_replies_for_ok"),
+      fail_threshold: num("fail_threshold"),
+      recover_threshold: num("recover_threshold"),
+      window_pings: num("window_pings"),
+      degraded_loss_1: num("degraded_loss_1"),
+      degraded_loss_2: num("degraded_loss_2"),
+      degraded_loss_3: num("degraded_loss_3"),
+      slow_rtt_ms: num("slow_rtt_ms"),
+    };
+  }
+
+  // The same rules the server applies, in plain words.
+  function validatePreset(v) {
+    if (!v.name) return "Enter a name for the preset.";
+    if (v.method === "tcp" && !(Number.isInteger(v.tcp_port) && v.tcp_port >= 1 && v.tcp_port <= 65535)) {
+      return "Enter a TCP port from 1 to 65535.";
+    }
+    const ranges = [
+      ["interval_s", "Interval", 1, 3600],
+      ["pings_per_check", "Pings per check", 1, 10],
+      ["timeout_ms", "Timeout per ping", 50, 10000],
+      ["min_replies_for_ok", "Replies for an OK check", 1, 10],
+      ["fail_threshold", "Failed checks until down", 1, 20],
+      ["recover_threshold", "OK checks until up again", 1, 20],
+      ["window_pings", "Pings measured", 1, 200],
+      ["degraded_loss_1", "Loss level 1", 1, 99],
+      ["degraded_loss_2", "Loss level 2", 1, 99],
+      ["degraded_loss_3", "Loss level 3", 1, 99],
+    ];
+    for (const [key, label, lo, hi] of ranges) {
+      if (!Number.isInteger(v[key]) || v[key] < lo || v[key] > hi) return `${label} must be a whole number from ${lo} to ${hi}.`;
+    }
+    if (v.slow_rtt_ms !== null && !(Number.isInteger(v.slow_rtt_ms) && v.slow_rtt_ms >= 1 && v.slow_rtt_ms <= 10000)) {
+      return "The slow reply limit must be from 1 to 10000 ms, or empty to switch it off.";
+    }
+    if (v.min_replies_for_ok > v.pings_per_check) return "Replies for an OK check cannot be more than the pings per check.";
+    if (v.window_pings < v.pings_per_check) return "Pings measured must be at least the pings per check.";
+    if (!(v.degraded_loss_1 < v.degraded_loss_2 && v.degraded_loss_2 < v.degraded_loss_3)) {
+      return "The loss limits must increase from level 1 to level 3.";
+    }
+    const longest = v.pings_per_check * (v.timeout_ms / 1000 + PING_GAP_S);
+    if (longest > v.interval_s) {
+      return `A check can take up to ${longest.toFixed(1)} s but the interval is ${v.interval_s} s. Use fewer pings or a shorter timeout, or a longer interval.`;
+    }
+    return "";
+  }
+
+  function renderPresetList() {
+    const list = $("#preset-list");
+    list.innerHTML =
+      state.profiles
+        .map(
+          (p) => `<button type="button" class="preset" data-id="${p.id}"${state.profileSel === p.id ? ' aria-current="true"' : ""}>
+            <b>${esc(p.name)}</b><small>${p.is_default ? "default &middot; " : ""}${p.device_count} device${p.device_count === 1 ? "" : "s"}</small></button>`
+        )
+        .join("") +
+      `<button type="button" class="preset new" data-new${state.profileSel === "new" ? ' aria-current="true"' : ""}>+ New preset</button>`;
+    list.querySelectorAll("[data-id]").forEach((b) => (b.onclick = () => selectPreset(Number(b.dataset.id))));
+    list.querySelector("[data-new]").onclick = () => newPreset();
+  }
+
+  function selectPreset(id) {
+    state.profileSel = id;
+    state.profileDraft = null;
+    renderPresetList();
+    renderPresetForm();
+  }
+
+  function newPreset(copyFrom) {
+    state.profileSel = "new";
+    const base = { ...PRESET_DEFAULTS };
+    if (copyFrom) for (const key of PRESET_KEYS) base[key] = copyFrom[key];
+    base.name = copyFrom ? `${copyFrom.name} copy`.slice(0, 40) : "";
+    state.profileDraft = base;
+    renderPresetList();
+    renderPresetForm();
+    $("#preset-form").elements.name.focus();
+  }
+
+  function renderPresetForm() {
+    const form = $("#preset-form");
+    const isNew = state.profileSel === "new";
+    const p = isNew ? state.profileDraft : profileById(state.profileSel);
+    if (!p) return;
+    const num = (name, label, hint, min, max) => `<label class="field"><span>${label}</span>
+      <input type="number" name="${name}" min="${min}" max="${max}" step="1" inputmode="numeric" value="${p[name] ?? ""}">
+      <small>${hint}</small></label>`;
+    form.innerHTML = `
+      <label class="field"><span>Name</span><input name="name" maxlength="40" autocomplete="off" value="${esc(p.name)}"></label>
+      <fieldset class="group"><legend>Check</legend>
+        <div class="choices" role="radiogroup" aria-label="Method">
+          <label class="choice"><input type="radio" name="method" value="icmp"${p.method === "icmp" ? " checked" : ""}>Ping (ICMP)</label>
+          <label class="choice"><input type="radio" name="method" value="tcp"${p.method === "tcp" ? " checked" : ""}>TCP connect</label>
+        </div>
+        <div class="grid2">
+          <div id="port-field">${num("tcp_port", "TCP port", "the port to connect to", 1, 65535)}</div>
+          ${num("interval_s", "Interval (s)", "time between two checks", 1, 3600)}
+          ${num("pings_per_check", "Pings per check", "packets, or connect tries for TCP", 1, 10)}
+          ${num("timeout_ms", "Timeout per ping (ms)", "how long to wait for a reply", 50, 10000)}
+        </div>
+      </fieldset>
+      <fieldset class="group"><legend>Up and down</legend>
+        <div class="grid2">
+          ${num("min_replies_for_ok", "Replies for an OK check", "at least this many of the pings", 1, 10)}
+          ${num("fail_threshold", "Failed checks until down", "in a row", 1, 20)}
+          ${num("recover_threshold", "OK checks until up again", "in a row, after being down", 1, 20)}
+        </div>
+        <p class="derived" aria-live="polite"></p>
+      </fieldset>
+      <fieldset class="group"><legend>Degraded (packet loss)</legend>
+        <div class="grid2">
+          ${num("window_pings", "Pings measured", "loss is counted over the last pings", 1, 200)}
+          ${num("slow_rtt_ms", "Slow reply limit (ms)", "empty = off; slower replies count as degraded", 1, 10000)}
+          ${num("degraded_loss_1", "Level 1: loss above (%)", "yellow", 1, 99)}
+          ${num("degraded_loss_2", "Level 2: loss above (%)", "orange", 1, 99)}
+          ${num("degraded_loss_3", "Level 3: loss above (%)", "red", 1, 99)}
+        </div>
+      </fieldset>
+      <p class="err" role="alert" hidden></p>
+      <div class="row">
+        <button type="submit" class="primary">${isNew ? "Create preset" : "Save changes"}</button>
+        ${isNew ? "" : '<button type="button" data-copy>Duplicate</button>'}
+        ${isNew || p.is_default ? "" : '<button type="button" data-default>Make default</button><button type="button" class="danger" data-delete>Delete</button>'}
+      </div>`;
+
+    const err = form.querySelector(".err");
+    const showErr = (message) => {
+      err.textContent = message;
+      err.hidden = false;
+    };
+    const refresh = () => {
+      form.querySelector("#port-field").hidden = form.elements.method.value !== "tcp";
+      const v = readPreset(form);
+      const ok = [v.interval_s, v.fail_threshold, v.recover_threshold, v.pings_per_check, v.timeout_ms].every(Number.isFinite);
+      form.querySelector(".derived").textContent = ok
+        ? `Down after about ${v.fail_threshold * v.interval_s} s without a successful check; up again after about ${v.recover_threshold * v.interval_s} s. A check takes up to ${(v.pings_per_check * (v.timeout_ms / 1000 + PING_GAP_S)).toFixed(1)} s.`
+        : "";
+    };
+    form.oninput = form.onchange = refresh;
+    refresh();
+
+    form.onsubmit = async (ev) => {
+      ev.preventDefault();
+      err.hidden = true;
+      const values = readPreset(form);
+      const problem = validatePreset(values);
+      if (problem) return showErr(problem);
+      try {
+        const saved = isNew
+          ? await api("/profiles", { method: "POST", body: values })
+          : await api(`/profiles/${p.id}`, { method: "PUT", body: values });
+        await loadProfiles();
+        selectPreset(saved.id);
+        toast(isNew ? "Preset created." : "Preset saved.");
+      } catch (e) {
+        showErr(e.message);
+      }
+    };
+    const copy = form.querySelector("[data-copy]");
+    if (copy) copy.onclick = () => newPreset(p);
+    const makeDefault = form.querySelector("[data-default]");
+    if (makeDefault) {
+      makeDefault.onclick = async () => {
+        try {
+          await api(`/profiles/${p.id}/default`, { method: "POST" });
+          await loadProfiles();
+          selectPreset(p.id);
+        } catch (e) {
+          showErr(e.message);
+        }
+      };
+    }
+    const remove = form.querySelector("[data-delete]");
+    if (remove) {
+      remove.onclick = async () => {
+        const used = p.device_count;
+        const note = used ? ` ${used} device${used === 1 ? "" : "s"} will follow the default preset instead.` : "";
+        if (!confirm(`Delete the preset "${p.name}"?${note}`)) return;
+        try {
+          await api(`/profiles/${p.id}`, { method: "DELETE" });
+          for (const rec of state.devices.values()) if (rec.data.profile_id === p.id) rec.data.profile_id = null;
+          await loadProfiles();
+          selectPreset(defaultProfile().id);
+        } catch (e) {
+          showErr(e.message);
+        }
+      };
+    }
+  }
+
+  async function openProfiles() {
+    try {
+      await loadProfiles();
+    } catch (err) {
+      return toast(`Could not load the presets. ${err.message}`, true);
+    }
+    modal.hidden = false;
+    selectPreset(profileById(state.profileSel) ? state.profileSel : defaultProfile().id);
+    $("#preset-form").elements.name.focus();
+  }
+
+  function closeProfiles() {
+    modal.hidden = true;
+    btnProfiles.focus();
+    if (state.panelMode === "details" && state.selectedId !== null) showDetails(state.selectedId);
+  }
+
   // ---- left panel ----------------------------------------------------------------
 
   function setBaseLayer(key, save = true) {
@@ -923,11 +1229,12 @@
   async function init() {
     let devices, settings, links;
     try {
-      [state.types, devices, settings, links] = await Promise.all([
+      [state.types, devices, settings, links, state.profiles] = await Promise.all([
         api("/device-types"),
         api("/devices"),
         api("/settings"),
         api("/links"),
+        api("/profiles"),
       ]);
     } catch (err) {
       toast(`Could not load data from the server. ${err.message}`, true);
@@ -1010,8 +1317,14 @@
     const text = $("#q").value.trim();
     if (text && map) search(text);
   });
+  btnProfiles.addEventListener("click", openProfiles);
+  $("#profiles-close").addEventListener("click", closeProfiles);
+  modal.addEventListener("click", (e) => {
+    if (e.target === modal) closeProfiles();
+  });
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
+    if (!modal.hidden) return closeProfiles();
     if (state.adding) setAdding(false);
     else if (state.linking) setLinking(false);
     else if (state.panelMode) closePanel();

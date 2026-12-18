@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from . import db
 from .monitor import Engine, Hub
-from .pinger import DefaultPinger
+from .pinger import GAP_S, DefaultPinger
 
 STATIC_DIR = Path(__file__).parent / "static"
 ALLOWED_SETTINGS = {"map_view", "map_layer", "panel_folded"}
@@ -63,6 +63,7 @@ class DeviceCreate(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     ip: str
     type: str = "generic"
+    profile_id: Optional[int] = None
     lat: float = Field(ge=-90, le=90)
     lng: float = Field(ge=-180, le=180)
     enabled: bool = True
@@ -83,6 +84,7 @@ class DevicePatch(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=80)
     ip: Optional[str] = None
     type: Optional[str] = None
+    profile_id: Optional[int] = None  # null (when sent) means: follow the default preset
     lat: Optional[float] = Field(default=None, ge=-90, le=90)
     lng: Optional[float] = Field(default=None, ge=-180, le=180)
     enabled: Optional[bool] = None
@@ -97,6 +99,50 @@ class DevicePatch(BaseModel):
     @classmethod
     def check_ip(cls, value):
         return _clean_ip(value)
+
+
+class ProfileIn(BaseModel):
+    """A ping preset. The values are checked together, so a preset can never contradict itself."""
+
+    name: str = Field(min_length=1, max_length=40)
+    method: Literal["icmp", "tcp"] = "icmp"
+    tcp_port: Optional[int] = Field(default=None, ge=1, le=65535)
+    interval_s: int = Field(default=10, ge=1, le=3600)
+    timeout_ms: int = Field(default=1000, ge=50, le=10000)
+    pings_per_check: int = Field(default=3, ge=1, le=10)
+    min_replies_for_ok: int = Field(default=1, ge=1, le=10)
+    fail_threshold: int = Field(default=3, ge=1, le=20)
+    recover_threshold: int = Field(default=2, ge=1, le=20)
+    window_pings: int = Field(default=30, ge=1, le=200)
+    degraded_loss_1: int = Field(default=10, ge=1, le=99)
+    degraded_loss_2: int = Field(default=30, ge=1, le=99)
+    degraded_loss_3: int = Field(default=50, ge=1, le=99)
+    slow_rtt_ms: Optional[int] = Field(default=None, ge=1, le=10000)
+
+    @field_validator("name")
+    @classmethod
+    def check_name(cls, value):
+        return _clean_name(value)
+
+    @model_validator(mode="after")
+    def check_rules(self):
+        if self.method == "tcp" and not self.tcp_port:
+            raise ValueError("Enter the TCP port to connect to")
+        if self.min_replies_for_ok > self.pings_per_check:
+            raise ValueError("Replies needed for an OK check cannot be more than the pings per check")
+        if self.window_pings < self.pings_per_check:
+            raise ValueError("The loss window must be at least as large as the pings per check")
+        if not self.degraded_loss_1 < self.degraded_loss_2 < self.degraded_loss_3:
+            raise ValueError("The loss limits must increase from level 1 to level 3")
+        longest = self.pings_per_check * (self.timeout_ms / 1000 + GAP_S)
+        if longest > self.interval_s:
+            raise ValueError(
+                f"A check can take up to {longest:.1f} s but the interval is {self.interval_s} s. "
+                "Use fewer pings or a shorter timeout, or a longer interval."
+            )
+        if self.method == "icmp":
+            self.tcp_port = None
+        return self
 
 
 class LinkCreate(BaseModel):
@@ -143,6 +189,13 @@ def _require_type(conn, key: str) -> None:
         raise HTTPException(422, f"Unknown device type: {key}")
 
 
+def _require_profile(conn, profile_id) -> None:
+    if profile_id is not None and conn.execute(
+        "SELECT 1 FROM survey_profiles WHERE id = ?", (profile_id,)
+    ).fetchone() is None:
+        raise HTTPException(422, f"Ping preset {profile_id} does not exist")
+
+
 def _get_or_404(conn, device_id: int):
     row = conn.execute("SELECT * FROM devices WHERE id = ?", (device_id,)).fetchone()
     if row is None:
@@ -171,10 +224,11 @@ def list_devices():
 def create_device(body: DeviceCreate):
     with db.connect() as conn:
         _require_type(conn, body.type)
+        _require_profile(conn, body.profile_id)
         cur = conn.execute(
-            "INSERT INTO devices (name, ip, type, lat, lng, enabled, notes) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (body.name, body.ip, body.type, body.lat, body.lng, int(body.enabled), body.notes),
+            "INSERT INTO devices (name, ip, type, lat, lng, enabled, notes, profile_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (body.name, body.ip, body.type, body.lat, body.lng, int(body.enabled), body.notes, body.profile_id),
         )
         return _device(_get_or_404(conn, cur.lastrowid))
 
@@ -188,11 +242,12 @@ def get_device(device_id: int):
 @app.patch("/api/devices/{device_id}")
 def update_device(device_id: int, body: DevicePatch):
     changes = body.model_dump(exclude_unset=True)
-    changes = {k: v for k, v in changes.items() if v is not None}
+    changes = {k: v for k, v in changes.items() if v is not None or k == "profile_id"}
     with db.connect() as conn:
         _get_or_404(conn, device_id)
         if "type" in changes:
             _require_type(conn, changes["type"])
+        _require_profile(conn, changes.get("profile_id"))
         if "enabled" in changes:
             changes["enabled"] = int(changes["enabled"])
         if changes:
@@ -209,6 +264,87 @@ def delete_device(device_id: int):
     with db.connect() as conn:
         _get_or_404(conn, device_id)
         conn.execute("DELETE FROM devices WHERE id = ?", (device_id,))
+    return Response(status_code=204)
+
+
+# --- ping presets -----------------------------------------------------------
+
+PROFILE_SELECT = (
+    "SELECT p.*, (SELECT COUNT(*) FROM devices d WHERE d.profile_id = p.id "
+    "OR (p.is_default = 1 AND d.profile_id IS NULL)) AS device_count FROM survey_profiles p"
+)
+
+
+def _profile(conn, profile_id: int) -> dict:
+    row = conn.execute(f"{PROFILE_SELECT} WHERE p.id = ?", (profile_id,)).fetchone()
+    if row is None:
+        raise HTTPException(404, "Preset not found")
+    data = dict(row)
+    data["is_default"] = bool(data["is_default"])
+    return data
+
+
+def _check_profile_name(conn, name: str, own_id: Optional[int] = None) -> None:
+    taken = conn.execute(
+        "SELECT id FROM survey_profiles WHERE name = ? COLLATE NOCASE", (name,)
+    ).fetchone()
+    if taken and taken["id"] != own_id:
+        raise HTTPException(409, "A preset with this name already exists.")
+
+
+PROFILE_COLUMNS = [
+    "name", "method", "tcp_port", "interval_s", "timeout_ms", "pings_per_check", "min_replies_for_ok",
+    "fail_threshold", "recover_threshold", "window_pings", "degraded_loss_1", "degraded_loss_2",
+    "degraded_loss_3", "slow_rtt_ms",
+]
+
+
+@app.get("/api/profiles")
+def list_profiles():
+    with db.connect() as conn:
+        rows = conn.execute(f"{PROFILE_SELECT} ORDER BY p.is_default DESC, p.name COLLATE NOCASE").fetchall()
+    return [{**dict(r), "is_default": bool(r["is_default"])} for r in rows]
+
+
+@app.post("/api/profiles", status_code=201)
+def create_profile(body: ProfileIn):
+    with db.connect() as conn:
+        _check_profile_name(conn, body.name)
+        cur = conn.execute(
+            f"INSERT INTO survey_profiles ({', '.join(PROFILE_COLUMNS)}) VALUES ({', '.join('?' * len(PROFILE_COLUMNS))})",
+            [getattr(body, c) for c in PROFILE_COLUMNS],
+        )
+        return _profile(conn, cur.lastrowid)
+
+
+@app.put("/api/profiles/{profile_id}")
+def update_profile(profile_id: int, body: ProfileIn):
+    with db.connect() as conn:
+        _profile(conn, profile_id)
+        _check_profile_name(conn, body.name, profile_id)
+        assignments = ", ".join(f"{c} = ?" for c in PROFILE_COLUMNS)
+        conn.execute(
+            f"UPDATE survey_profiles SET {assignments} WHERE id = ?",
+            [*[getattr(body, c) for c in PROFILE_COLUMNS], profile_id],
+        )
+        return _profile(conn, profile_id)
+
+
+@app.post("/api/profiles/{profile_id}/default")
+def make_default_profile(profile_id: int):
+    with db.connect() as conn:
+        _profile(conn, profile_id)
+        conn.execute("UPDATE survey_profiles SET is_default = 0 WHERE is_default = 1")
+        conn.execute("UPDATE survey_profiles SET is_default = 1 WHERE id = ?", (profile_id,))
+        return _profile(conn, profile_id)
+
+
+@app.delete("/api/profiles/{profile_id}", status_code=204)
+def delete_profile(profile_id: int):
+    with db.connect() as conn:
+        if _profile(conn, profile_id)["is_default"]:
+            raise HTTPException(409, "The default preset cannot be deleted. Make another preset the default first.")
+        conn.execute("DELETE FROM survey_profiles WHERE id = ?", (profile_id,))  # its devices fall back to the default
     return Response(status_code=204)
 
 
@@ -260,7 +396,7 @@ def delete_link(link_id: int):
 def get_settings():
     with db.connect() as conn:
         rows = conn.execute("SELECT key, value FROM settings").fetchall()
-    return {r["key"]: r["value"] for r in rows}
+    return {r["key"]: r["value"] for r in rows if r["key"] in ALLOWED_SETTINGS}
 
 
 @app.put("/api/settings")

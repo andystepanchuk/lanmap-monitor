@@ -188,3 +188,45 @@ def test_old_raw_results_are_purged_but_events_stay(database):
     with db.connect() as conn:
         assert conn.execute("SELECT COUNT(*) FROM check_results").fetchone()[0] == 1
         assert conn.execute("SELECT COUNT(*) FROM state_events").fetchone()[0] == 1
+
+
+def test_device_uses_its_own_preset(database):
+    async def scenario():
+        slow = None
+        with db.connect() as conn:
+            slow = conn.execute(
+                "INSERT INTO survey_profiles (name, interval_s) VALUES ('Slow', 30)"
+            ).lastrowid
+        own = add_device("10.0.0.1")
+        default = add_device("10.0.0.2")
+        with db.connect() as conn:
+            conn.execute("UPDATE devices SET profile_id = ? WHERE id = ?", (slow, own))
+        clock = Clock()
+        counts = {"10.0.0.1": 0, "10.0.0.2": 0}
+
+        class Counting:
+            async def check(self, ip, profile):
+                counts[ip] += 1
+                return UP
+
+        engine = make_engine(Counting(), clock)
+        for _ in range(7):  # 70 s
+            await step(engine, clock)
+        assert counts == {"10.0.0.1": 3, "10.0.0.2": 7}  # 30 s interval vs the default 10 s
+
+    asyncio.run(scenario())
+
+
+def test_changing_the_kind_of_check_restarts_the_state(database):
+    async def scenario():
+        device = add_device()
+        clock = Clock()
+        engine = make_engine(ScriptedPinger([UP]), clock)
+        await step(engine, clock)
+        assert engine.snapshot()["devices"][str(device)]["state"] == "up"
+        with db.connect() as conn:
+            conn.execute("UPDATE survey_profiles SET method = 'tcp', tcp_port = 80 WHERE is_default = 1")
+        engine.tick()
+        assert engine.snapshot()["devices"][str(device)]["state"] == "unknown"
+
+    asyncio.run(scenario())

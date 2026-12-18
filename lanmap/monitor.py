@@ -51,8 +51,9 @@ class Target:
 class Runtime:
     """Live data of one device."""
 
-    def __init__(self, ip: str, next_due: float) -> None:
+    def __init__(self, ip: str, next_due: float, probe: tuple = ()) -> None:
         self.ip = ip
+        self.probe = probe  # (method, tcp_port): a different kind of check starts from scratch
         self.next_due = next_due
         self.running = False
         self.paused = False
@@ -136,12 +137,14 @@ class Engine:
         seen = set()
         for t in self._load_targets():
             seen.add(t.id)
+            probe = (t.profile.method, t.profile.tcp_port)
             rt = self.runtimes.get(t.id)
             if rt is None:
                 delay = random.uniform(0, min(t.profile.interval_s, self.jitter)) if self.jitter else 0
-                rt = self.runtimes[t.id] = Runtime(t.ip, now + delay)
-            if rt.ip != t.ip:  # the device got a new address: start from scratch
+                rt = self.runtimes[t.id] = Runtime(t.ip, now + delay, probe)
+            if rt.ip != t.ip or rt.probe != probe:  # new address or kind of check: start from scratch
                 rt.ip = t.ip
+                rt.probe = probe
                 rt.reset()
                 rt.next_due = now
                 self._publish(t.id, rt)

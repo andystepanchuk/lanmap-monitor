@@ -38,6 +38,10 @@
           <label class="seg"><input type="radio" name="maptype" value="osm"><span>Streets</span></label>
         </div>
       </section>
+      <section>
+        <h2 class="sec">Monitoring</h2>
+        <button id="btn-profiles" type="button" class="wide">Ping settings&hellip;</button>
+      </section>
     </div>
     <section class="stats" aria-label="Status">
       <h2 class="sec">Status</h2>
@@ -57,6 +61,18 @@
     <div id="hint" role="status" hidden></div>
     <div id="toast" role="status" hidden></div>
   </main>
+  <div id="profiles-modal" class="modal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="profiles-title">
+      <div class="modal-head">
+        <h2 id="profiles-title">Ping settings</h2>
+        <button type="button" class="icon-btn" id="profiles-close" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <nav id="preset-list" class="preset-list" aria-label="Presets"></nav>
+        <form id="preset-form" novalidate></form>
+      </div>
+    </div>
+  </div>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
   <script src="/static/app.js"></script>
 </body>

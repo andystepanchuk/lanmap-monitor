@@ -21,6 +21,20 @@ DEVICE_TYPES = [
     ("generic", "Generic"),
 ]
 
+# Presets added once, the first time a database is set up or upgraded. Deleting them is final.
+STARTER_PRESETS = [
+    ("Fast", dict(interval_s=2, timeout_ms=300, pings_per_check=2, min_replies_for_ok=1,
+                  fail_threshold=3, recover_threshold=2, window_pings=20)),
+    ("Slow link", dict(interval_s=30, timeout_ms=3000, pings_per_check=5, min_replies_for_ok=1,
+                       fail_threshold=3, recover_threshold=2, window_pings=50,
+                       degraded_loss_1=20, degraded_loss_2=40, degraded_loss_3=60, slow_rtt_ms=1000)),
+    ("Unstable Wi-Fi", dict(interval_s=10, timeout_ms=1000, pings_per_check=5, min_replies_for_ok=1,
+                            fail_threshold=5, recover_threshold=3, window_pings=50,
+                            degraded_loss_1=20, degraded_loss_2=40, degraded_loss_3=60)),
+    ("TCP service", dict(method="tcp", tcp_port=443, interval_s=10, timeout_ms=1000, pings_per_check=3,
+                         min_replies_for_ok=1, fail_threshold=3, recover_threshold=2, window_pings=30)),
+]
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS device_types (
     key   TEXT PRIMARY KEY,
@@ -45,6 +59,9 @@ CREATE TABLE IF NOT EXISTS survey_profiles (
     degraded_loss_3    INTEGER NOT NULL DEFAULT 50,
     slow_rtt_ms        INTEGER
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_profiles_name ON survey_profiles (name COLLATE NOCASE);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_profiles_default ON survey_profiles (is_default) WHERE is_default = 1;
 
 CREATE TABLE IF NOT EXISTS devices (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -134,3 +151,12 @@ def init_db() -> None:
             conn.execute(
                 "INSERT INTO survey_profiles (name, is_default) VALUES ('Default', 1)"
             )
+        if not conn.execute("SELECT 1 FROM settings WHERE key = 'starter_presets'").fetchone():
+            for name, values in STARTER_PRESETS:
+                columns = ", ".join(["name", *values])
+                marks = ", ".join("?" * (len(values) + 1))
+                conn.execute(
+                    f"INSERT OR IGNORE INTO survey_profiles ({columns}) VALUES ({marks})",
+                    (name, *values.values()),
+                )
+            conn.execute("INSERT INTO settings (key, value) VALUES ('starter_presets', '1')")

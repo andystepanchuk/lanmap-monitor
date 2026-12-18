@@ -35,7 +35,8 @@ that still shows the status counts; the choice is remembered.
 6. The status counts (down, degraded, up, not checked) are buttons: click one to fly to the next
    device in that group. "Not checked" also counts devices that are not monitored.
 
-Device names are always shown under the icons. The icons are 50% transparent so the map stays
+Device names are always shown under the icons, in the colour of the device state: green (up),
+yellow and orange (degraded levels 1 and 2), red (degraded level 3 and down). The icons are 50% transparent so the map stays
 visible; they become solid when you point at them or select them. To change this, edit
 `--dev-opacity` at the top of `lanmap/static/style.css`.
 
@@ -73,16 +74,24 @@ answers stays grey until it is declared down, about 30 seconds after it was adde
 The engine writes every check to `check_results` (kept 7 days) and every state change to
 `state_events` (kept 1 year). Both live in `lanmap.db`.
 
-Until the profile editor exists, change the default profile with a short script, for example:
+## Ping settings (presets)
 
-```
-python -c "import sqlite3; c=sqlite3.connect('lanmap.db'); c.execute('UPDATE survey_profiles SET interval_s=5 WHERE is_default=1'); c.commit()"
-```
+**Ping settings...** in the left panel opens the preset editor. A preset holds:
 
-Columns: `interval_s`, `timeout_ms`, `pings_per_check`, `min_replies_for_ok`, `fail_threshold`,
-`recover_threshold`, `window_pings`, `degraded_loss_1/2/3`, `slow_rtt_ms` (optional: marks a device
-degraded when its average reply time is above this). Changes apply within a second.
-A device can also be checked with a TCP connect instead of ping: set `method='tcp'` and `tcp_port`.
+- **Check:** ping or TCP connect (with a port), the interval, the pings per check, and the timeout per ping.
+- **Up and down:** replies needed for an OK check, failed checks in a row until a device is down,
+  and OK checks in a row until it is up again.
+- **Degraded:** how many pings the packet loss is measured over, the loss limits for levels 1-3,
+  and an optional slow reply limit in ms.
+
+The editor shows how long it takes until a device is declared down, and refuses values that
+contradict each other, for example a check that is longer than its interval.
+
+Starter presets are added once: Default, Fast, Slow link, Unstable Wi-Fi and TCP service. Deleting
+them is final, and one of the presets is always the default. Every device follows the default
+preset unless you choose another one in its edit form ("Ping preset"). Deleting a preset moves
+its devices back to the default. Changes apply within a second; changing the method or port of a
+preset restarts the state of its devices.
 
 ## Linux and containers
 

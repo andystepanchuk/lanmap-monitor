@@ -137,3 +137,104 @@ def test_old_database_gets_the_width_column(tmp_path, monkeypatch):
     db.init_db()  # running it twice is fine
     with db.connect() as conn:
         assert conn.execute("SELECT width FROM links").fetchone()["width"] == 5
+
+
+# --- ping presets ---------------------------------------------------------------
+
+def preset(**changes):
+    return {"name": "Mine", **changes}
+
+
+def test_starter_presets_exist_once(client):
+    from lanmap import db
+
+    profiles = client.get("/api/profiles").json()
+    assert [p["name"] for p in profiles] == ["Default", "Fast", "Slow link", "TCP service", "Unstable Wi-Fi"]
+    assert profiles[0]["is_default"] and sum(p["is_default"] for p in profiles) == 1
+    assert [p for p in profiles if p["name"] == "TCP service"][0]["method"] == "tcp"
+
+    client.delete(f"/api/profiles/{profiles[1]['id']}")  # delete "Fast"
+    db.init_db()  # a restart must not bring it back
+    assert "Fast" not in [p["name"] for p in client.get("/api/profiles").json()]
+
+
+def test_every_starter_preset_passes_the_rules(client):
+    from lanmap.main import ProfileIn
+
+    for p in client.get("/api/profiles").json():
+        ProfileIn(**{k: p[k] for k in ProfileIn.model_fields})
+
+
+def test_preset_lifecycle(client):
+    created = client.post("/api/profiles", json=preset(interval_s=20, pings_per_check=4))
+    assert created.status_code == 201
+    pid = created.json()["id"]
+    assert created.json()["is_default"] is False and created.json()["device_count"] == 0
+
+    updated = client.put(f"/api/profiles/{pid}", json=preset(name="Mine 2", interval_s=30, fail_threshold=5)).json()
+    assert updated["name"] == "Mine 2" and updated["fail_threshold"] == 5
+
+    assert client.post("/api/profiles", json=preset(name="mine 2")).status_code == 409  # names are unique
+    assert client.put(f"/api/profiles/{pid}", json=preset(name="Default")).status_code == 409
+
+    made = client.post(f"/api/profiles/{pid}/default").json()
+    assert made["is_default"] is True
+    listing = client.get("/api/profiles").json()
+    assert [p["name"] for p in listing if p["is_default"]] == ["Mine 2"]
+    assert client.delete(f"/api/profiles/{pid}").status_code == 409  # not while it is the default
+
+    old_default = [p for p in listing if p["name"] == "Default"][0]["id"]
+    client.post(f"/api/profiles/{old_default}/default")
+    assert client.delete(f"/api/profiles/{pid}").status_code == 204
+    assert client.delete(f"/api/profiles/{pid}").status_code == 404
+
+
+@pytest.mark.parametrize(
+    "change, text",
+    [
+        ({"method": "tcp"}, "TCP port"),
+        ({"pings_per_check": 3, "min_replies_for_ok": 4}, "Replies needed"),
+        ({"pings_per_check": 5, "window_pings": 4}, "loss window"),
+        ({"degraded_loss_1": 40, "degraded_loss_2": 30}, "loss limits"),
+        ({"interval_s": 2, "timeout_ms": 1000}, "interval is 2 s"),
+        ({"interval_s": 0}, "interval_s"),
+        ({"timeout_ms": 10}, "timeout_ms"),
+        ({"name": "  "}, "Enter a name"),
+    ],
+)
+def test_preset_rules(client, change, text):
+    response = client.post("/api/profiles", json=preset(**change))
+    assert response.status_code == 422
+    assert text in response.text
+
+
+def test_icmp_preset_forgets_a_port_and_tcp_keeps_it(client):
+    icmp = client.post("/api/profiles", json=preset(name="A", tcp_port=22)).json()
+    tcp = client.post("/api/profiles", json=preset(name="B", method="tcp", tcp_port=22)).json()
+    assert icmp["tcp_port"] is None and tcp["tcp_port"] == 22
+
+
+def test_device_preset_choice(client):
+    fast = [p for p in client.get("/api/profiles").json() if p["name"] == "Fast"][0]
+    device = client.post("/api/devices", json={**DEVICE, "profile_id": fast["id"]}).json()
+    assert device["profile_id"] == fast["id"]
+    assert client.post("/api/devices", json={**DEVICE, "profile_id": 999}).status_code == 422
+
+    listing = {p["name"]: p["device_count"] for p in client.get("/api/profiles").json()}
+    assert listing["Fast"] == 1 and listing["Default"] == 0
+
+    back = client.patch(f"/api/devices/{device['id']}", json={"profile_id": None}).json()
+    assert back["profile_id"] is None  # follows the default again
+    assert {p["name"]: p["device_count"] for p in client.get("/api/profiles").json()}["Default"] == 1
+
+    other = client.patch(f"/api/devices/{device['id']}", json={"name": "Renamed"}).json()
+    assert other["profile_id"] is None  # not sending it leaves it alone
+    client.patch(f"/api/devices/{device['id']}", json={"profile_id": fast["id"]})
+    assert client.patch(f"/api/devices/{device['id']}", json={"name": "Again"}).json()["profile_id"] == fast["id"]
+
+
+def test_deleting_a_preset_moves_its_devices_to_the_default(client):
+    mine = client.post("/api/profiles", json=preset()).json()
+    device = client.post("/api/devices", json={**DEVICE, "profile_id": mine["id"]}).json()
+    assert client.delete(f"/api/profiles/{mine['id']}").status_code == 204
+    assert client.get(f"/api/devices/{device['id']}").json()["profile_id"] is None
