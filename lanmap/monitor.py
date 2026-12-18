@@ -215,7 +215,7 @@ class Engine:
             if not (old == "unknown" and new == "up"):
                 self._events.append((t.id, now, old, new))
         ok = int(result.received >= t.profile.min_replies_for_ok)
-        self._results.append((t.id, now, result.sent, result.received, result.rtt_ms, ok))
+        self._results.append((t.id, now, result.sent, result.received, result.rtt_ms, ok, new))
         self._publish(t.id, rt)
 
     def _publish(self, device_id: int, rt: Runtime) -> None:
@@ -241,8 +241,8 @@ class Engine:
             with db.connect() as conn:
                 # "WHERE EXISTS" skips rows of devices that were deleted meanwhile.
                 conn.executemany(
-                    "INSERT INTO check_results (device_id, ts, sent, received, rtt_ms, ok) "
-                    "SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM devices WHERE id = ?)",
+                    "INSERT INTO check_results (device_id, ts, sent, received, rtt_ms, ok, state) "
+                    "SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM devices WHERE id = ?)",
                     [(*r, r[0]) for r in results],
                 )
                 conn.executemany(

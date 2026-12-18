@@ -86,6 +86,9 @@ def test_device_goes_down_and_recovers(database):
             checks = conn.execute("SELECT COUNT(*), SUM(ok) FROM check_results").fetchone()
         assert events == [("unknown", "down"), ("down", "up")]
         assert tuple(checks) == (5, 2)
+        with db.connect() as conn:
+            states = [r[0] for r in conn.execute("SELECT state FROM check_results ORDER BY id")]
+        assert states == ["unknown", "unknown", "down", "down", "up"]  # the state is stored with each check
 
     asyncio.run(scenario())
 

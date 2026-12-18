@@ -50,6 +50,15 @@ at the highest zoom, the click lists them instead, and you can open each one fro
 While **Add link** or **Move devices** is on, every device is shown on its own so you can reach it.
 Links between devices inside the same merged icon are hidden; other links end at the merged icon.
 
+## History chart
+
+The edit form of a device (click a device, then **Edit**) starts with a small chart of the last
+24 hours. The blue line is the response time (the average of the pings in each 10 minute period; the
+scale on the left adapts to the slowest period), shaded bands mark the periods that were degraded
+(yellow, orange) or down (red), and gaps in the line mean that no reply came back. Point at the chart
+to read a period. Below it are the last state changes with their times. The chart refreshes every
+30 seconds while the form is open. Raw results are kept for 7 days (`LANMAP_RAW_DAYS`).
+
 ## Links
 
 A link has no checks of its own. Its colour is the worse state of the two devices it connects:

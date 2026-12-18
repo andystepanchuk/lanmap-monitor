@@ -101,7 +101,8 @@ CREATE TABLE IF NOT EXISTS check_results (
     sent      INTEGER NOT NULL,
     received  INTEGER NOT NULL,
     rtt_ms    REAL,
-    ok        INTEGER NOT NULL
+    ok        INTEGER NOT NULL,
+    state     TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_results_device_ts ON check_results (device_id, ts);
 CREATE INDEX IF NOT EXISTS idx_results_ts ON check_results (ts);
@@ -138,6 +139,9 @@ def init_db() -> None:
         conn.executescript(SCHEMA)
         # Databases made by older versions: add the columns that came later.
         link_columns = {row["name"] for row in conn.execute("PRAGMA table_info(links)")}
+        result_columns = {row["name"] for row in conn.execute("PRAGMA table_info(check_results)")}
+        if "state" not in result_columns:
+            conn.execute("ALTER TABLE check_results ADD COLUMN state TEXT")
         if "width" not in link_columns:
             conn.execute("ALTER TABLE links ADD COLUMN width INTEGER NOT NULL DEFAULT 5")
         conn.executemany(

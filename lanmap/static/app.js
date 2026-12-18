@@ -387,6 +387,7 @@
   // ---- panel ---------------------------------------------------------------
 
   function closePanel() {
+    stopHistory();
     panel.hidden = true;
     panel.innerHTML = "";
     state.selectedId = null;
@@ -465,6 +466,15 @@
           <h2>${editing ? "Edit device" : "Add device"}</h2>
           <button type="button" class="icon-btn" data-close aria-label="Close panel">&times;</button>
         </div>
+        ${
+          editing
+            ? `<section class="history" aria-label="Last 24 hours">
+                <h3>Last 24 hours <span class="keys"><i class="k-deg"></i>degraded<i class="k-down"></i>down</span></h3>
+                <div id="history-chart" class="chart"><p class="muted">Loading&hellip;</p></div>
+                <ul id="history-events" class="events"></ul>
+              </section>`
+            : ""
+        }
         <label class="field"><span>Name</span>
           <input name="name" maxlength="80" required autocomplete="off" value="${esc(d.name)}"></label>
         <label class="field"><span>IP address</span>
@@ -544,6 +554,8 @@
       }
     });
 
+    stopHistory();
+    if (editing) startHistory(id, form);
     form.elements.name.focus();
   }
 
@@ -924,6 +936,146 @@
     } catch (_) {
       toast("Place search is not available right now. You can enter lat, lng instead.", true);
     }
+  }
+
+  // ---- 24 hour history (in the device form) ---------------------------------------------
+
+  const STATE_WORD = {
+    up: "Up",
+    down: "Down",
+    degraded1: "Degraded",
+    degraded2: "Degraded",
+    degraded3: "Degraded",
+    unknown: "Not checked",
+  };
+  let historyTimer = null;
+
+  function stopHistory() {
+    clearInterval(historyTimer);
+    historyTimer = null;
+  }
+
+  function startHistory(id, root) {
+    stopHistory();
+    const chart = root.querySelector("#history-chart");
+    const events = root.querySelector("#history-events");
+    const load = async () => {
+      if (!chart.isConnected) return stopHistory();
+      try {
+        renderHistory(chart, events, await api(`/devices/${id}/history?hours=24`));
+      } catch (err) {
+        chart.innerHTML = `<p class="muted">Could not load the history. ${esc(err.message)}</p>`;
+      }
+    };
+    load();
+    historyTimer = setInterval(load, 30000);
+  }
+
+  function fmtShort(ts) {
+    const dt = new Date(ts * 1000);
+    return dt.toDateString() === new Date().toDateString()
+      ? dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+      : dt.toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  }
+
+  function renderHistory(chart, eventsEl, data) {
+    const s = data.summary;
+    if (!s.checks) {
+      chart.innerHTML = '<p class="muted">No checks in the last 24 hours yet.</p>';
+      eventsEl.innerHTML = "";
+      return;
+    }
+    const W = 290, H = 104, PL = 42, PR = 4, PT = 6, PB = 18;
+    const plotW = W - PL - PR;
+    const plotH = H - PT - PB;
+    const base = PT + plotH;
+    const slotCount = Math.round((data.hours * 3600) / data.bucket_s);
+    const slotW = plotW / slotCount;
+    const slotOf = (b) => Math.min(slotCount - 1, Math.round((b.t - data.start) / data.bucket_s));
+    const bySlot = new Map(data.buckets.map((b) => [slotOf(b), b]));
+    const maxAvg = Math.max(1, ...data.buckets.map((b) => b.rtt ?? 0));
+    const scale = [10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000].find((n) => n >= maxAvg * 1.05) ?? Math.ceil(maxAvg);
+
+    // coloured bands behind the line for the periods that were not fine
+    const bands = data.buckets
+      .filter((b) => b.state && b.state !== "up")
+      .map(
+        (b) =>
+          `<rect x="${(PL + slotOf(b) * slotW).toFixed(2)}" y="${PT}" width="${(slotW + 0.4).toFixed(2)}" height="${plotH}" fill="${statusColor(b.state)}" opacity="${b.state === "down" ? 0.4 : 0.28}"/>`
+      )
+      .join("");
+
+    // the line breaks where no reply came back
+    const segments = [];
+    let current = [];
+    for (let i = 0; i < slotCount; i++) {
+      const b = bySlot.get(i);
+      if (b && b.rtt != null) {
+        current.push([PL + (i + 0.5) * slotW, PT + plotH * (1 - Math.min(b.rtt, scale) / scale)]);
+      } else if (current.length) {
+        segments.push(current);
+        current = [];
+      }
+    }
+    if (current.length) segments.push(current);
+    const line = segments
+      .map((seg) =>
+        seg.length === 1
+          ? `<circle cx="${seg[0][0].toFixed(1)}" cy="${seg[0][1].toFixed(1)}" r="1.6" fill="#1c5fb8"/>`
+          : `<polyline points="${seg.map((p) => p.map((n) => n.toFixed(1)).join(",")).join(" ")}" fill="none" stroke="#1c5fb8" stroke-width="1.5" stroke-linejoin="round"/>`
+      )
+      .join("");
+
+    chart.innerHTML = `
+      <svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Response time of the last ${data.hours} hours">
+        ${bands}
+        <line class="grid" x1="${PL}" y1="${PT + plotH / 2}" x2="${W - PR}" y2="${PT + plotH / 2}"/>
+        <line class="axis" x1="${PL}" y1="${base}" x2="${W - PR}" y2="${base}"/>
+        ${line}
+        <text x="${PL - 4}" y="${PT + 8}" text-anchor="end">${scale} ms</text>
+        <text x="${PL - 4}" y="${base}" text-anchor="end">0</text>
+        <text x="${PL}" y="${H - 5}">${data.hours} h ago</text>
+        <text x="${PL + plotW / 2}" y="${H - 5}" text-anchor="middle">${data.hours / 2} h</text>
+        <text x="${W - PR}" y="${H - 5}" text-anchor="end">now</text>
+        <line class="cursor" x1="0" y1="${PT}" x2="0" y2="${base}" visibility="hidden"/>
+        <rect class="hit" x="${PL}" y="${PT}" width="${plotW}" height="${plotH}" fill="transparent"/>
+      </svg>
+      <p class="readout"></p>`;
+
+    const readout = chart.querySelector(".readout");
+    const cursor = chart.querySelector(".cursor");
+    const svg = chart.querySelector("svg");
+    const summary = `Average ${s.avg_rtt ?? "-"} ms \u00b7 slowest check ${s.max_rtt ?? "-"} ms \u00b7 packet loss ${s.loss ?? 0}% \u00b7 ${s.checks} checks`;
+    readout.textContent = summary;
+    const hit = chart.querySelector(".hit");
+    hit.addEventListener("mousemove", (ev) => {
+      const box = svg.getBoundingClientRect();
+      if (!box.width) return;
+      const x = ((ev.clientX - box.left) / box.width) * W;
+      const i = Math.max(0, Math.min(slotCount - 1, Math.floor((x - PL) / slotW)));
+      const b = bySlot.get(i);
+      const cx = PL + (i + 0.5) * slotW;
+      cursor.setAttribute("x1", cx);
+      cursor.setAttribute("x2", cx);
+      cursor.setAttribute("visibility", "visible");
+      const when = fmtShort(data.start + i * data.bucket_s);
+      readout.textContent = b
+        ? `${when} \u00b7 ${b.rtt == null ? "no reply" : Math.round(b.rtt) + " ms"} \u00b7 loss ${b.loss ?? 0}% \u00b7 ${STATE_WORD[b.state] ?? "Not checked"}`
+        : `${when} \u00b7 no checks`;
+    });
+    hit.addEventListener("mouseleave", () => {
+      cursor.setAttribute("visibility", "hidden");
+      readout.textContent = summary;
+    });
+
+    eventsEl.innerHTML =
+      data.events
+        .slice(0, 5)
+        .map(
+          (ev) =>
+            `<li><span class="dot st-${esc(ev.new_state)}"></span><time>${esc(fmtTime(ev.ts))}</time> ${esc(STATE_WORD[ev.old_state] ?? ev.old_state)} &rarr; ${esc(STATE_WORD[ev.new_state] ?? ev.new_state)}</li>`
+        )
+        .join("") || '<li class="muted">No state changes in this period.</li>';
   }
 
   // ---- ping presets ----------------------------------------------------------------

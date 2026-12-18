@@ -4,11 +4,12 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import os
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal, Optional
 
-from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -257,6 +258,75 @@ def update_device(device_id: int, body: DevicePatch):
                 (*changes.values(), device_id),
             )
         return _device(_get_or_404(conn, device_id))
+
+
+HISTORY_BUCKETS = 144
+SEVERITY_STATES = {1: "up", 2: "degraded1", 3: "degraded2", 4: "degraded3", 5: "down"}
+
+
+@app.get("/api/devices/{device_id}/history")
+def device_history(device_id: int, hours: int = Query(24, ge=1, le=168)):
+    """Response times of the last `hours`, in 144 buckets (10 minutes each for 24 hours)."""
+    end = time.time()
+    start = end - hours * 3600
+    bucket_s = hours * 3600 // HISTORY_BUCKETS
+    with db.connect() as conn:
+        _get_or_404(conn, device_id)
+        rows = conn.execute(
+            "SELECT CAST((ts - ?) / ? AS INTEGER) AS slot, AVG(rtt_ms) AS rtt, MAX(rtt_ms) AS rtt_max, "
+            "SUM(sent) AS sent, SUM(received) AS received, COUNT(*) AS checks, "
+            "MAX(CASE state WHEN 'down' THEN 5 WHEN 'degraded3' THEN 4 WHEN 'degraded2' THEN 3 "
+            "WHEN 'degraded1' THEN 2 WHEN 'up' THEN 1 ELSE 0 END) AS severity "
+            "FROM check_results WHERE device_id = ? AND ts >= ? GROUP BY slot ORDER BY slot",
+            (start, bucket_s, device_id, start),
+        ).fetchall()
+        totals = conn.execute(
+            "SELECT COUNT(*) AS checks, AVG(rtt_ms) AS avg_rtt, MAX(rtt_ms) AS max_rtt, "
+            "SUM(sent) AS sent, SUM(received) AS received, SUM(ok) AS ok "
+            "FROM check_results WHERE device_id = ? AND ts >= ?",
+            (device_id, start),
+        ).fetchone()
+        events = conn.execute(
+            "SELECT ts, old_state, new_state FROM state_events WHERE device_id = ? AND ts >= ? "
+            "ORDER BY ts DESC LIMIT 10",
+            (device_id, start),
+        ).fetchall()
+
+    def loss(sent, received):
+        return round(100 * (1 - received / sent), 1) if sent else None
+
+    def rounded(value):
+        return None if value is None else round(value, 1)
+
+    buckets = []
+    for row in rows:
+        slot = min(int(row["slot"]), HISTORY_BUCKETS - 1)
+        buckets.append(
+            {
+                "t": start + slot * bucket_s,
+                "rtt": rounded(row["rtt"]),
+                "rtt_max": rounded(row["rtt_max"]),
+                "loss": loss(row["sent"], row["received"]),
+                "state": SEVERITY_STATES.get(row["severity"]),
+                "checks": row["checks"],
+            }
+        )
+    checks = totals["checks"]
+    return {
+        "hours": hours,
+        "bucket_s": bucket_s,
+        "start": start,
+        "end": end,
+        "buckets": buckets,
+        "summary": {
+            "checks": checks,
+            "avg_rtt": rounded(totals["avg_rtt"]),
+            "max_rtt": rounded(totals["max_rtt"]),
+            "loss": loss(totals["sent"], totals["received"]),
+            "ok_pct": round(100 * totals["ok"] / checks, 1) if checks else None,
+        },
+        "events": [dict(e) for e in events],
+    }
 
 
 @app.delete("/api/devices/{device_id}", status_code=204)

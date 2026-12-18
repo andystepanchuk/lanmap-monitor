@@ -293,6 +293,24 @@ button:disabled { opacity: .6; cursor: default; }
 .row { flex-wrap: wrap; }
 .sidebar .wide { width: 100%; text-align: left; }
 
+/* 24 hour history in the device form */
+.history { margin: 0 0 14px; }
+.history h3 { display: flex; align-items: baseline; justify-content: space-between; margin: 0 0 4px; font-size: 13px; font-weight: 600; }
+.keys { display: flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 400; color: var(--muted); }
+.keys i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-left: 6px; }
+.keys .k-deg { background: var(--st-d2); opacity: .6; }
+.keys .k-down { background: var(--st-down); opacity: .7; }
+.chart svg { display: block; background: #fff; border: 1px solid var(--line); border-radius: 6px; }
+.chart text { font-size: 9px; fill: var(--muted); }
+.chart .grid { stroke: #e3e9ec; stroke-width: 1; }
+.chart .axis { stroke: #b8c4cb; stroke-width: 1; }
+.chart .cursor { stroke: var(--ink); stroke-width: 1; stroke-dasharray: 2 2; }
+.readout { margin: 4px 0 0; min-height: 2.9em; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.events { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 3px; font-size: 12px; }
+.events li { display: flex; align-items: center; gap: 6px; }
+.events .dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--st); }
+.muted { margin: 0; color: var(--muted); }
+
 .st-unknown { --st: var(--st-unknown); }
 .st-up { --st: var(--st-up); }
 .st-degraded1 { --st: var(--st-d1); }

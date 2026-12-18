@@ -238,3 +238,81 @@ def test_deleting_a_preset_moves_its_devices_to_the_default(client):
     device = client.post("/api/devices", json={**DEVICE, "profile_id": mine["id"]}).json()
     assert client.delete(f"/api/profiles/{mine['id']}").status_code == 204
     assert client.get(f"/api/devices/{device['id']}").json()["profile_id"] is None
+
+
+# --- history -----------------------------------------------------------------------
+
+def test_device_history(client):
+    import time
+
+    from lanmap import db
+
+    device = client.post("/api/devices", json=DEVICE).json()["id"]
+    now = time.time()
+    rows = [  # (age in s, sent, received, rtt, ok, state)
+        (18300, 3, 3, 20.0, 1, "up"),
+        (18250, 3, 3, 40.0, 1, "up"),
+        (7000, 3, 0, None, 0, "down"),
+        (6950, 3, 1, 50.0, 1, "degraded3"),
+        (200, 3, 3, 15.0, 1, None),  # a row from before the state was stored
+        (100, 3, 3, 10.0, 1, "up"),
+        (108000, 3, 3, 5.0, 1, "up"),  # 30 hours ago: outside the window
+    ]
+    events = [(7000, "up", "down"), (6900, "down", "up"), (108000, "up", "down")]
+    with db.connect() as conn:
+        conn.executemany(
+            "INSERT INTO check_results (device_id, ts, sent, received, rtt_ms, ok, state) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [(device, now - age, *rest) for age, *rest in rows],
+        )
+        conn.executemany(
+            "INSERT INTO state_events (device_id, ts, old_state, new_state) VALUES (?, ?, ?, ?)",
+            [(device, now - age, old, new) for age, old, new in events],
+        )
+
+    data = client.get(f"/api/devices/{device}/history").json()
+    assert data["hours"] == 24 and data["bucket_s"] == 600
+    slots = {round((b["t"] - data["start"]) / 600): b for b in data["buckets"]}
+    assert sorted(slots) == [113, 132, 143]
+    assert slots[113]["rtt"] == 30.0 and slots[113]["state"] == "up" and slots[113]["loss"] == 0.0
+    assert slots[132]["state"] == "down" and slots[132]["rtt"] == 50.0 and slots[132]["loss"] == 83.3
+    assert slots[143]["state"] == "up" and slots[143]["checks"] == 2
+
+    summary = data["summary"]
+    assert summary["checks"] == 6 and summary["avg_rtt"] == 27.0 and summary["max_rtt"] == 50.0
+    assert summary["loss"] == 27.8 and summary["ok_pct"] == 83.3
+
+    assert [(e["old_state"], e["new_state"]) for e in data["events"]] == [("down", "up"), ("up", "down")]  # newest first
+
+    week = client.get(f"/api/devices/{device}/history?hours=168").json()
+    assert week["summary"]["checks"] == 7 and week["bucket_s"] == 4200
+
+
+def test_history_of_a_new_device_is_empty_and_input_is_checked(client):
+    device = client.post("/api/devices", json=DEVICE).json()["id"]
+    data = client.get(f"/api/devices/{device}/history").json()
+    assert data["buckets"] == [] and data["summary"]["checks"] == 0 and data["summary"]["avg_rtt"] is None
+    assert client.get("/api/devices/999/history").status_code == 404
+    assert client.get(f"/api/devices/{device}/history?hours=0").status_code == 422
+    assert client.get(f"/api/devices/{device}/history?hours=200").status_code == 422
+
+
+def test_old_database_gets_the_state_column(tmp_path, monkeypatch):
+    import sqlite3
+
+    from lanmap import db
+
+    path = tmp_path / "old2.db"
+    old = sqlite3.connect(path)
+    old.executescript(
+        """
+        CREATE TABLE check_results (id INTEGER PRIMARY KEY, device_id INTEGER NOT NULL, ts REAL NOT NULL,
+            sent INTEGER NOT NULL, received INTEGER NOT NULL, rtt_ms REAL, ok INTEGER NOT NULL);
+        INSERT INTO check_results (device_id, ts, sent, received, rtt_ms, ok) VALUES (1, 1.0, 3, 3, 9.5, 1);
+        """
+    )
+    old.commit()
+    old.close()
+    monkeypatch.setattr(db, "DB_PATH", path)
+    db.init_db()
+    with db.connect() as conn:
+        assert conn.execute("SELECT state FROM check_results").fetchone()["state"] is None
