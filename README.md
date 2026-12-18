@@ -52,12 +52,12 @@ Links between devices inside the same merged icon are hidden; other links end at
 
 ## History chart
 
-The edit form of a device (click a device, then **Edit**) starts with a small chart of the last
-24 hours. The blue line is the response time (the average of the pings in each 10 minute period; the
-scale on the left adapts to the slowest period), shaded bands mark the periods that were degraded
-(yellow, orange) or down (red), and gaps in the line mean that no reply came back. Point at the chart
-to read a period. Below it are the last state changes with their times. The chart refreshes every
-30 seconds while the form is open. Raw results are kept for 7 days (`LANMAP_RAW_DAYS`).
+The panel of a device (click a device) shows a small chart of the last 24 hours below its details.
+The blue line is the response time (the average of the pings in each 10 minute period; the scale on
+the left adapts to the slowest period), shaded bands mark the periods that were degraded (yellow,
+orange) or down (red), and gaps in the line mean that no reply came back. Point at the chart to read
+a period. Below it are the last state changes with their times. The chart refreshes every 30 seconds
+while the panel is open. Raw results are kept for 7 days (`LANMAP_RAW_DAYS`).
 
 ## Links
 

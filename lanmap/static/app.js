@@ -303,6 +303,7 @@
   }
 
   function showCluster(ids) {
+    stopHistory();
     clearGhost();
     state.panelMode = "cluster";
     state.panelIds = ids;
@@ -427,14 +428,12 @@
         <button type="button" class="icon-btn" data-close aria-label="Close panel">&times;</button>
       </div>
       <p class="status st-${statusClass(d)}"><span class="dot"></span>${esc(statusText(d))}</p>
-      <dl class="facts">
-        ${monitorRows(d)}
-        <dt>IP address</dt><dd>${esc(d.ip)}</dd>
-        <dt>Type</dt><dd>${esc(typeLabel(d.type))}</dd>
-        <dt>Ping preset</dt><dd>${esc(presetLabel(d))}</dd>
-        <dt>Position</dt><dd>${d.lat.toFixed(5)}, ${d.lng.toFixed(5)}</dd>
-        ${d.notes ? `<dt>Notes</dt><dd>${esc(d.notes).replace(/\n/g, "<br>")}</dd>` : ""}
-      </dl>
+      <dl class="facts">${detailRows(d)}</dl>
+      <section class="history" aria-label="Last 24 hours">
+        <h3>Last 24 hours <span class="keys"><i class="k-deg"></i>degraded<i class="k-down"></i>down</span></h3>
+        <div id="history-chart" class="chart"><p class="muted">Loading&hellip;</p></div>
+        <ul id="history-events" class="events"></ul>
+      </section>
       <div class="row">
         <button type="button" data-edit>Edit</button>
         <button type="button" class="danger" data-delete>Delete</button>
@@ -442,6 +441,27 @@
     panel.querySelector("[data-close]").onclick = closePanel;
     panel.querySelector("[data-edit]").onclick = () => showForm({ mode: "edit", id });
     panel.querySelector("[data-delete]").onclick = () => removeDevice(id);
+    startHistory(id, panel);
+  }
+
+  function detailRows(d) {
+    return `${monitorRows(d)}
+        <dt>IP address</dt><dd>${esc(d.ip)}</dd>
+        <dt>Type</dt><dd>${esc(typeLabel(d.type))}</dd>
+        <dt>Ping preset</dt><dd>${esc(presetLabel(d))}</dd>
+        <dt>Position</dt><dd>${d.lat.toFixed(5)}, ${d.lng.toFixed(5)}</dd>
+        ${d.notes ? `<dt>Notes</dt><dd>${esc(d.notes).replace(/\n/g, "<br>")}</dd>` : ""}`;
+  }
+
+  // A new check result changes the status and the numbers, but must not redraw the chart.
+  function updateDetailsLive(id) {
+    const rec = state.devices.get(id);
+    const status = panel.querySelector(".status");
+    const facts = panel.querySelector(".facts");
+    if (!rec || !status || !facts) return showDetails(id);
+    status.className = `status st-${statusClass(rec.data)}`;
+    status.innerHTML = `<span class="dot"></span>${esc(statusText(rec.data))}`;
+    facts.innerHTML = detailRows(rec.data);
   }
 
   function showForm({ mode, id, latlng }) {
@@ -466,15 +486,6 @@
           <h2>${editing ? "Edit device" : "Add device"}</h2>
           <button type="button" class="icon-btn" data-close aria-label="Close panel">&times;</button>
         </div>
-        ${
-          editing
-            ? `<section class="history" aria-label="Last 24 hours">
-                <h3>Last 24 hours <span class="keys"><i class="k-deg"></i>degraded<i class="k-down"></i>down</span></h3>
-                <div id="history-chart" class="chart"><p class="muted">Loading&hellip;</p></div>
-                <ul id="history-events" class="events"></ul>
-              </section>`
-            : ""
-        }
         <label class="field"><span>Name</span>
           <input name="name" maxlength="80" required autocomplete="off" value="${esc(d.name)}"></label>
         <label class="field"><span>IP address</span>
@@ -555,7 +566,6 @@
     });
 
     stopHistory();
-    if (editing) startHistory(id, form);
     form.elements.name.focus();
   }
 
@@ -579,6 +589,7 @@
       rec.marker.remove();
       state.devices.delete(id);
       state.status.delete(id);
+      historyCache.delete(id);
       for (const [linkId, link] of [...state.links]) {
         if (link.data.device_a === id || link.data.device_b === id) {
           link.line.remove();
@@ -732,6 +743,7 @@
   }
 
   function showLink(id) {
+    stopHistory();
     const rec = state.links.get(id);
     if (!rec) return closePanel();
     const l = rec.data;
@@ -870,7 +882,7 @@
     const cluster = state.clusterOf.get(id);
     if (cluster) refreshCluster(cluster);
     if (state.panelMode === "cluster" && state.panelIds.includes(id)) showCluster(state.panelIds);
-    if (state.selectedId === id && state.panelMode === "details") showDetails(id);
+    if (state.selectedId === id && state.panelMode === "details") updateDetailsLive(id);
   }
 
   function updateSummary() {
@@ -955,19 +967,25 @@
     historyTimer = null;
   }
 
+  const historyCache = new Map(); // device id -> { data, at }
+
   function startHistory(id, root) {
     stopHistory();
     const chart = root.querySelector("#history-chart");
     const events = root.querySelector("#history-events");
+    const cached = historyCache.get(id);
+    if (cached) renderHistory(chart, events, cached.data);
     const load = async () => {
       if (!chart.isConnected) return stopHistory();
       try {
-        renderHistory(chart, events, await api(`/devices/${id}/history?hours=24`));
+        const data = await api(`/devices/${id}/history?hours=24`);
+        historyCache.set(id, { data, at: Date.now() });
+        if (chart.isConnected) renderHistory(chart, events, data);
       } catch (err) {
-        chart.innerHTML = `<p class="muted">Could not load the history. ${esc(err.message)}</p>`;
+        if (chart.isConnected && !cached) chart.innerHTML = `<p class="muted">Could not load the history. ${esc(err.message)}</p>`;
       }
     };
-    load();
+    if (!cached || Date.now() - cached.at > 10000) load();
     historyTimer = setInterval(load, 30000);
   }
 
