@@ -91,6 +91,19 @@ button:disabled { opacity: .6; cursor: default; }
 .actions { display: grid; gap: 8px; }
 .actions button { text-align: left; }
 
+.sound .check { margin-bottom: 8px; }
+.vol { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 10px; margin-bottom: 10px; color: #c8d4db; }
+.vol input { width: 100%; min-width: 0; }
+.sound-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.sound-list li { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.sound-list .check { margin: 0; }
+.sound-list .dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--st); }
+.sound-list input:disabled ~ * { opacity: .5; }
+.play { flex: none; width: 32px; height: 26px; padding: 0; font-size: 11px; line-height: 1; }
+.note { margin: 8px 0 0; font-size: 12px; color: #8ea0ac; overflow-wrap: anywhere; }
+.note.warn { color: #ffb4a8; }
+.note[hidden] { display: none; }
+
 .maptype { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .seg { position: relative; display: block; text-align: center; padding: 6px 8px; border: 1px solid #4b5f6c; border-radius: 6px; cursor: pointer; }
 .seg input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }

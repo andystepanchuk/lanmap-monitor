@@ -42,6 +42,14 @@
         <h2 class="sec">Monitoring</h2>
         <button id="btn-profiles" type="button" class="wide">Ping settings&hellip;</button>
       </section>
+      <section class="sound" aria-labelledby="sound-heading">
+        <h2 class="sec" id="sound-heading">Sound</h2>
+        <label class="check"><input type="checkbox" id="sound-on"> Play a sound on status change</label>
+        <label class="vol"><span>Volume</span><input type="range" id="sound-volume" min="0" max="100" step="5" value="70"></label>
+        <ul id="sound-list" class="sound-list"></ul>
+        <p id="sound-note" class="note warn" role="status" hidden></p>
+        <p id="sound-folder" class="note"></p>
+      </section>
     </div>
     <section class="stats" aria-label="Status">
       <h2 class="sec">Status</h2>

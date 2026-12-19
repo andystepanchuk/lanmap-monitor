@@ -50,6 +50,24 @@ at the highest zoom, the click lists them instead, and you can open each one fro
 While **Add link** or **Move devices** is on, every device is shown on its own so you can reach it.
 Links between devices inside the same merged icon are hidden; other links end at the merged icon.
 
+## Sound alerts
+
+The page can play a sound when a device changes to another state. Switch it on in the **Sound**
+section of the left panel (browsers only allow sound after you have clicked on the page once; if
+it is blocked, the panel tells you). There is a volume slider, and every state has a check box to
+switch its sound off and a play button to hear it.
+
+The sounds are files in the `sounds` folder (set another folder with `LANMAP_SOUNDS`), one per
+state, named after the state: `down`, `degraded3`, `degraded2`, `degraded1`, `up`, with the
+extension `.mp3`, `.ogg`, `.m4a`, `.aac` or `.wav`. A state without a file gets a simple default
+sound the next time the program starts; your own files are never replaced. The page notices new or
+changed files within about 30 seconds. In a container, mount this folder as a volume.
+
+A sound plays when a device changes into the state, except the first result after the program or
+the page has started and a device that is simply up. When several devices change at about the same
+time (for example after a restart), only the most serious sound is played once. The sound comes
+from the browser that has the page open, not from the server.
+
 ## History chart
 
 The panel of a device (click a device) shows a small chart of the last 24 hours below its details.
@@ -122,7 +140,9 @@ lanmap/main.py      API, WebSocket (/ws) and static files
 lanmap/monitor.py   scheduler, state tracking, storage of results, live updates
 lanmap/state.py     the up / degraded / down rules (no I/O, easy to test)
 lanmap/pinger.py    Windows ICMP, icmplib ICMP, TCP check
+lanmap/sounds.py    sound files and the default sounds
 lanmap/db.py        SQLite schema
+sounds/             sound files, one per state (see README.txt inside)
 lanmap/static/      index.html, app.js, style.css (Leaflet map)
 tests/              API, state and engine tests
 ```

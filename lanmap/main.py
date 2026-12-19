@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import logging
 import os
 import time
 from contextlib import asynccontextmanager
@@ -14,17 +15,25 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from . import db
+from . import db, sounds
 from .monitor import Engine, Hub
 from .pinger import GAP_S, DefaultPinger
 
 STATIC_DIR = Path(__file__).parent / "static"
-ALLOWED_SETTINGS = {"map_view", "map_layer", "panel_folded"}
+ALLOWED_SETTINGS = {
+    "map_view", "map_layer", "panel_folded",
+    "sound_enabled", "sound_volume", "sound_states",
+}
+log = logging.getLogger("lanmap")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     db.init_db()
+    try:
+        sounds.ensure_default_sounds()
+    except OSError:
+        log.warning("could not create the default sounds in %s", sounds.SOUNDS_DIR, exc_info=True)
     app.state.hub = Hub()
     app.state.engine = Engine(DefaultPinger(), app.state.hub)
     monitoring = os.environ.get("LANMAP_MONITOR", "1") != "0"
@@ -460,6 +469,27 @@ def delete_link(link_id: int):
             raise HTTPException(404, "Link not found")
         conn.execute("DELETE FROM links WHERE id = ?", (link_id,))
     return Response(status_code=204)
+
+
+@app.get("/api/sounds")
+def list_sounds():
+    files = {}
+    for state in sounds.STATES:
+        path = sounds.find(state)
+        files[state] = (
+            None
+            if path is None
+            else {"file": path.name, "url": f"/sounds/{path.name}?v={int(path.stat().st_mtime)}"}
+        )
+    return {"folder": str(sounds.SOUNDS_DIR), "files": files}
+
+
+@app.get("/sounds/{filename}", include_in_schema=False)
+def sound_file(filename: str):
+    path = sounds.find_by_name(filename)
+    if path is None:
+        raise HTTPException(404, "Sound not found")
+    return FileResponse(path, media_type=sounds.MEDIA_TYPES[path.suffix.lower()])
 
 
 @app.get("/api/settings")

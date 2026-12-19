@@ -917,9 +917,11 @@
         styleLinks();
         updateSummary();
       } else if (msg.type === "status") {
+        const before = state.status.get(msg.id)?.state;
         state.status.set(msg.id, msg.status);
         applyStatus(msg.id);
         updateSummary();
+        noteStateChange(msg.id, before, msg.status.state);
       } else if (msg.type === "engine") {
         applyEngine(msg);
       }
@@ -1357,6 +1359,131 @@
     if (state.panelMode === "details" && state.selectedId !== null) showDetails(state.selectedId);
   }
 
+  // ---- sound alerts ----------------------------------------------------------------------
+
+  const SOUND_ROWS = [
+    ["down", "Down"],
+    ["degraded3", "Degraded 3"],
+    ["degraded2", "Degraded 2"],
+    ["degraded1", "Degraded 1"],
+    ["up", "Up again"],
+  ];
+  const SEVERITY = { up: 1, degraded1: 2, degraded2: 3, degraded3: 4, down: 5 };
+  const sound = {
+    enabled: false,
+    volume: 70,
+    states: new Set(Object.keys(SEVERITY)), // the states that make a sound
+    files: null, // state -> { file, url } | null, from the server
+    sig: "",
+    filesAt: 0,
+    queue: [],
+    timer: null,
+  };
+
+  async function getSounds() {
+    if (!sound.files || Date.now() - sound.filesAt > 30000) {
+      const data = await api("/sounds");
+      sound.files = data.files;
+      sound.filesAt = Date.now();
+      $("#sound-folder").textContent = `Sound files: ${data.folder}`;
+      const sig = JSON.stringify(data.files);
+      if (sig !== sound.sig) {
+        sound.sig = sig;
+        renderSoundList();
+      }
+    }
+    return sound.files;
+  }
+
+  function renderSoundList() {
+    $("#sound-list").innerHTML = SOUND_ROWS.map(([key, label]) => {
+      const has = Boolean(sound.files && sound.files[key]);
+      return `<li>
+        <label class="check"><input type="checkbox" data-state="${key}"${sound.states.has(key) && has ? " checked" : ""}${has ? "" : " disabled"}>
+          <span class="dot st-${key}"></span><span>${label}</span></label>
+        <button type="button" class="play" data-play="${key}" title="${has ? "Play" : "No sound file"}" aria-label="Play the ${label} sound"${has ? "" : " disabled"}>&#9654;</button>
+      </li>`;
+    }).join("");
+  }
+
+  async function playSound(stateName) {
+    let files;
+    try {
+      files = await getSounds();
+    } catch (_) {
+      return;
+    }
+    const entry = files[stateName];
+    if (!entry) return;
+    const audio = new Audio(entry.url);
+    audio.volume = sound.volume / 100;
+    try {
+      await audio.play();
+      $("#sound-note").hidden = true;
+    } catch (err) {
+      if (err && err.name === "NotAllowedError") {
+        const note = $("#sound-note");
+        note.textContent = "The browser blocks sound until you click on this page once.";
+        note.hidden = false;
+      }
+    }
+  }
+
+  // Several devices can change at once (for example after a restart): one sound, the most serious.
+  function noteStateChange(id, before, after) {
+    if (!sound.enabled || before === undefined || before === after) return;
+    const rec = state.devices.get(id);
+    if (!rec || rec.data.enabled === false) return;
+    if (!(after in SEVERITY) || !sound.states.has(after)) return;
+    if (before === "unknown" && after === "up") return; // the first result after a start
+    if (before === "paused") return;
+    sound.queue.push(after);
+    if (!sound.timer) sound.timer = setTimeout(flushSound, 700);
+  }
+
+  function flushSound() {
+    const best = sound.queue.sort((a, b) => SEVERITY[b] - SEVERITY[a])[0];
+    sound.queue = [];
+    sound.timer = null;
+    if (best) playSound(best);
+  }
+
+  function initSound(settings) {
+    sound.enabled = settings.sound_enabled === "1";
+    const volume = Number(settings.sound_volume);
+    if (settings.sound_volume !== undefined && Number.isFinite(volume)) sound.volume = Math.max(0, Math.min(100, volume));
+    try {
+      const saved = JSON.parse(settings.sound_states);
+      if (Array.isArray(saved)) sound.states = new Set(saved.filter((k) => k in SEVERITY));
+    } catch (_) { /* keep the default: every state */ }
+    $("#sound-on").checked = sound.enabled;
+    $("#sound-volume").value = sound.volume;
+    renderSoundList();
+    getSounds().catch(() => {});
+
+    $("#sound-on").addEventListener("change", (e) => {
+      sound.enabled = e.target.checked;
+      queueSave("sound_enabled", sound.enabled ? "1" : "0");
+      if (sound.enabled) $("#sound-note").hidden = true;
+    });
+    $("#sound-volume").addEventListener("input", (e) => {
+      sound.volume = Number(e.target.value);
+      queueSave("sound_volume", String(sound.volume));
+    });
+    $("#sound-list").addEventListener("change", (e) => {
+      const key = e.target.dataset.state;
+      if (!key) return;
+      if (e.target.checked) sound.states.add(key);
+      else sound.states.delete(key);
+      queueSave("sound_states", JSON.stringify([...sound.states]));
+    });
+    $("#sound-list").addEventListener("click", (e) => {
+      const button = e.target.closest("[data-play]");
+      if (button && !button.disabled) playSound(button.dataset.play);
+    });
+    document.addEventListener("pointerdown", () => ($("#sound-note").hidden = true));
+  }
+
   // ---- left panel ----------------------------------------------------------------
 
   function setBaseLayer(key, save = true) {
@@ -1461,6 +1588,7 @@
     refreshCount();
     rebuildClusters();
     map.on("zoomend", rebuildClusters);
+    initSound(settings);
     connectWs();
   }
 
