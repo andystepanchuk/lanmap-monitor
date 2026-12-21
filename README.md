@@ -120,11 +120,49 @@ preset unless you choose another one in its edit form ("Ping preset"). Deleting 
 its devices back to the default. Changes apply within a second; changing the method or port of a
 preset restarts the state of its devices.
 
-## Linux and containers
+## Ubuntu 24.04
 
-On Linux the pings are sent with `icmplib`. It tries without root first, then with root.
-In a container give it the `NET_RAW` capability (`--cap-add NET_RAW`), or allow your group in
-`net.ipv4.ping_group_range`. If pinging is not possible, a red banner appears on the map.
+The Python packages are the ones in `requirements.txt`. Ubuntu 24.04 has Python 3.12, which does
+not allow `pip install` into the system Python, so use a virtual environment.
+
+**Directly on an Ubuntu 24.04 computer**
+
+```
+sudo apt install python3 python3-venv
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python -m lanmap
+```
+
+No root rights are needed: Ubuntu normally lets every user send pings. If the red "Pinging is not
+working" banner appears, allow it with `sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"`.
+
+**In a container (Docker)**
+
+```
+mkdir -p data
+docker compose up -d --build
+```
+
+Then open http://127.0.0.1:8000. The image is built on `ubuntu:24.04` from `Dockerfile`, and the
+program runs as a normal user (id 1000), not as root. Everything you want to keep is in the folder
+`data` next to `docker-compose.yml`: `lanmap.db` (devices, links, presets, history) and `sounds/`.
+
+- **Owner of `data`:** the folder must belong to the user the program runs as. On Ubuntu the first
+  user has id 1000, which is the default. For another user, start with
+  `LANMAP_UID=$(id -u) LANMAP_GID=$(id -g) docker compose up -d`.
+- **Pinging:** the compose file sets `net.ipv4.ping_group_range`, so the non-root user can ping.
+  The pings leave the container through the host, so every device the host can reach is reachable.
+- **Who can open it:** the port is published for this computer only (`127.0.0.1:8000`) because the
+  program has no login. Change the line `ports` to `"8000:8000"` to open it to your network.
+- **Update:** put the new files in place and run `docker compose up -d --build`. The data stays.
+- **Look at it:** `docker compose logs -f` shows the log, and `docker ps` shows "healthy" when the
+  program answers.
+- **Move from Windows:** stop the program there, copy `lanmap.db` into `data/` (the owner must be
+  the container user, see above) and start the container. Copy your own sound files into `data/sounds/`.
+
+On Linux, pings are sent with `icmplib`. It tries without root first, then with root. If pinging
+is not possible, a red banner appears on the map.
 
 ## Tests
 
@@ -136,6 +174,8 @@ python -m pytest
 ## Layout
 
 ```
+Dockerfile          Ubuntu 24.04 image
+docker-compose.yml  how the container is started (data folder, ping permission, port)
 lanmap/main.py      API, WebSocket (/ws) and static files
 lanmap/monitor.py   scheduler, state tracking, storage of results, live updates
 lanmap/state.py     the up / degraded / down rules (no I/O, easy to test)

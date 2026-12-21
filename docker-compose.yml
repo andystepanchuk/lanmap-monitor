@@ -1,0 +1,19 @@
+services:
+  lanmap:
+    build: .
+    image: lanmap-monitor
+    container_name: lanmap-monitor
+    restart: unless-stopped
+    # The folder ./data (database and sounds) must belong to this user. On Ubuntu the first user is
+    # 1000:1000. If yours is different, run: LANMAP_UID=$(id -u) LANMAP_GID=$(id -g) docker compose up -d
+    user: "${LANMAP_UID:-1000}:${LANMAP_GID:-1000}"
+    ports:
+      # Only this computer can open it. There is no login: use "8000:8000" only in a network you trust.
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./data:/data
+    sysctls:
+      # lets a normal (non-root) user send pings
+      net.ipv4.ping_group_range: "0 2147483647"
+    environment:
+      LANMAP_RAW_DAYS: "7"
