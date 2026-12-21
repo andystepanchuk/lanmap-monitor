@@ -1,0 +1,25 @@
+# LAN Map Monitor as a service of the Ubuntu user appuser, without Docker.
+# Install: see "Without Docker" in README.md. The program is expected in /opt/lanmap-monitor.
+[Unit]
+Description=LAN Map Monitor
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=appuser
+Group=appuser
+WorkingDirectory=/opt/lanmap-monitor
+Environment=LANMAP_HOST=127.0.0.1
+Environment=LANMAP_PORT=8048
+Environment=LANMAP_DB=/opt/lanmap-monitor/data/lanmap.db
+Environment=LANMAP_SOUNDS=/opt/lanmap-monitor/data/sounds
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/lanmap-monitor/.venv/bin/python -m lanmap
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

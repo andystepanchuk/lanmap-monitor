@@ -136,30 +136,46 @@ python3 -m venv .venv
 
 No root rights are needed: Ubuntu normally lets every user send pings. If the red "Pinging is not
 working" banner appears, allow it with `sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"`.
+(The program listens on port 8000 when you start it like this; set `LANMAP_PORT=8048` to change it.)
 
-**In a container (Docker)**
+**In a container (Docker), running as the user appuser**
 
 ```
-mkdir -p data
+sudo install -d -o appuser -g appuser data
+printf 'LANMAP_UID=%s\nLANMAP_GID=%s\n' "$(id -u appuser)" "$(id -g appuser)" > .env
 docker compose up -d --build
 ```
 
-Then open http://127.0.0.1:8000. The image is built on `ubuntu:24.04` from `Dockerfile`, and the
-program runs as a normal user (id 1000), not as root. Everything you want to keep is in the folder
-`data` next to `docker-compose.yml`: `lanmap.db` (devices, links, presets, history) and `sounds/`.
+Then open http://127.0.0.1:8048. The first line makes the folder `data` (the database `lanmap.db` and
+the `sounds/` folder) belong to appuser. The second writes appuser's user and group number into the
+file `.env`, so the program in the container runs as appuser and not as root. Run the last line as a
+user who may use Docker; the container itself gets no extra rights. (If appuser should run it
+himself: `sudo usermod -aG docker appuser`, then log in again.)
 
-- **Owner of `data`:** the folder must belong to the user the program runs as. On Ubuntu the first
-  user has id 1000, which is the default. For another user, start with
-  `LANMAP_UID=$(id -u) LANMAP_GID=$(id -g) docker compose up -d`.
-- **Pinging:** the compose file sets `net.ipv4.ping_group_range`, so the non-root user can ping.
-  The pings leave the container through the host, so every device the host can reach is reachable.
-- **Who can open it:** the port is published for this computer only (`127.0.0.1:8000`) because the
-  program has no login. Change the line `ports` to `"8000:8000"` to open it to your network.
+- **Port:** 8048, on this computer only (`127.0.0.1`). To use another port, change `LANMAP_PORT` in
+  `.env`. The program has no login, so open it to the network (`"8048:8048"` in the `ports` line of
+  `docker-compose.yml`) only in a network you trust.
+- **Pinging:** the compose file sets `net.ipv4.ping_group_range`, so a normal user can ping. The pings
+  leave the container through the host, so every device the host can reach is reachable.
 - **Update:** put the new files in place and run `docker compose up -d --build`. The data stays.
 - **Look at it:** `docker compose logs -f` shows the log, and `docker ps` shows "healthy" when the
   program answers.
-- **Move from Windows:** stop the program there, copy `lanmap.db` into `data/` (the owner must be
-  the container user, see above) and start the container. Copy your own sound files into `data/sounds/`.
+- **Move from Windows:** stop the program there and copy `lanmap.db` into `data/` (`sudo chown
+  appuser:appuser data/lanmap.db`). Copy your own sound files into `data/sounds/`.
+
+**Without Docker, as a service of the user appuser**
+
+```
+sudo install -d -o appuser -g appuser /opt/lanmap-monitor
+sudo cp -r . /opt/lanmap-monitor/ && sudo chown -R appuser:appuser /opt/lanmap-monitor
+sudo -u appuser -H bash -c 'cd /opt/lanmap-monitor && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt && mkdir -p data'
+sudo cp deploy/lanmap.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now lanmap
+```
+
+Then open http://127.0.0.1:8048. `deploy/lanmap.service` runs the program as appuser, listens on
+`127.0.0.1:8048` only, and keeps the database and sounds in `/opt/lanmap-monitor/data`, the same
+layout as the container. Look at the log with `journalctl -u lanmap -f`.
 
 On Linux, pings are sent with `icmplib`. It tries without root first, then with root. If pinging
 is not possible, a red banner appears on the map.
@@ -175,7 +191,9 @@ python -m pytest
 
 ```
 Dockerfile          Ubuntu 24.04 image
-docker-compose.yml  how the container is started (data folder, ping permission, port)
+docker-compose.yml  how the container is started (user, port 8048, data folder, ping permission)
+.env.example        the settings for docker-compose.yml (user numbers of appuser, port)
+deploy/lanmap.service  systemd service for the user appuser (without Docker)
 lanmap/main.py      API, WebSocket (/ws) and static files
 lanmap/monitor.py   scheduler, state tracking, storage of results, live updates
 lanmap/state.py     the up / degraded / down rules (no I/O, easy to test)

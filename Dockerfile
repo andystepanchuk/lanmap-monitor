@@ -20,16 +20,17 @@ COPY lanmap ./lanmap
 
 # The database and the sounds folder live in /data: mount a volume or a folder there.
 ENV LANMAP_HOST=0.0.0.0 \
-    LANMAP_PORT=8000 \
+    LANMAP_PORT=8048 \
     LANMAP_DB=/data/lanmap.db \
     LANMAP_SOUNDS=/data/sounds
 VOLUME /data
-EXPOSE 8000
+EXPOSE 8048
 
-# "ubuntu" is the user with id 1000 in the Ubuntu image. It has no root rights, so pinging
-# works through ICMP sockets (see net.ipv4.ping_group_range in docker-compose.yml).
+# The program does not run as root. docker-compose.yml starts it as appuser (user: ...); without
+# it, "ubuntu" (id 1000, the user of the Ubuntu image) is used. Pinging works through ICMP sockets
+# (see net.ipv4.ping_group_range in docker-compose.yml).
 USER ubuntu
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=15s CMD python -c "import os, urllib.request as u; u.urlopen('http://127.0.0.1:%s/api/status' % os.environ.get('LANMAP_PORT', '8000'), timeout=3)"
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s CMD python -c "import os, urllib.request as u; u.urlopen('http://127.0.0.1:%s/api/status' % os.environ.get('LANMAP_PORT', '8048'), timeout=3)"
 
 CMD ["python", "-m", "lanmap"]
