@@ -23,7 +23,7 @@
         <input id="q" type="search" placeholder="Find a place or lat, lng" aria-label="Find a place on the map" autocomplete="off">
         <button type="submit">Go</button>
       </form>
-      <section>
+      <section data-admin>
         <h2 class="sec">Actions</h2>
         <div class="actions">
           <button id="btn-add" type="button" aria-pressed="false">Add device</button>
@@ -38,7 +38,7 @@
           <label class="seg"><input type="radio" name="maptype" value="osm"><span>Streets</span></label>
         </div>
       </section>
-      <section>
+      <section data-admin>
         <h2 class="sec">Monitoring</h2>
         <button id="btn-profiles" type="button" class="wide">Ping settings&hellip;</button>
       </section>
@@ -49,6 +49,14 @@
         <ul id="sound-list" class="sound-list"></ul>
         <p id="sound-note" class="note warn" role="status" hidden></p>
         <p id="sound-folder" class="note"></p>
+      </section>
+      <section class="account" aria-labelledby="account-heading">
+        <h2 class="sec" id="account-heading">Account</h2>
+        <p id="account-who" class="who"></p>
+        <div class="actions">
+          <button id="btn-account" type="button">Change password&hellip;</button>
+          <button id="btn-logout" type="button">Sign out</button>
+        </div>
       </section>
     </div>
     <section class="stats" aria-label="Status">
@@ -69,6 +77,47 @@
     <div id="hint" role="status" hidden></div>
     <div id="toast" role="status" hidden></div>
   </main>
+  <div id="login" class="login" role="dialog" aria-modal="true" aria-labelledby="login-title" hidden>
+    <form id="login-form" class="login-card" novalidate>
+      <h1 id="login-title">LAN Map Monitor</h1>
+      <p class="login-lead">Sign in to continue.</p>
+      <p id="login-setup" class="setup" hidden>No password has been set yet, so nobody can sign in. On the server run
+        <code>python -m lanmap set-password admin</code>
+        (with Docker: <code>docker compose exec lanmap python -m lanmap set-password admin</code>).</p>
+      <label class="field"><span>User name</span>
+        <input name="username" autocomplete="username" autocapitalize="none" spellcheck="false"></label>
+      <label class="field"><span>Password</span>
+        <input type="password" name="password" autocomplete="current-password"></label>
+      <p id="login-error" class="err" role="alert" hidden></p>
+      <button type="submit" class="primary">Sign in</button>
+    </form>
+  </div>
+  <div id="account-modal" class="modal" hidden>
+    <div class="modal-card narrow" role="dialog" aria-modal="true" aria-labelledby="account-title">
+      <div class="modal-head">
+        <h2 id="account-title">Account</h2>
+        <button type="button" class="icon-btn" id="account-close" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-pad">
+        <form id="password-form" novalidate>
+          <h3>Change my password</h3>
+          <label class="field"><span>Current password</span><input type="password" name="current" autocomplete="current-password"></label>
+          <label class="field"><span>New password</span><input type="password" name="next" autocomplete="new-password"><small>At least 8 characters</small></label>
+          <label class="field"><span>New password again</span><input type="password" name="again" autocomplete="new-password"></label>
+          <p class="err" role="alert" hidden></p>
+          <button type="submit" class="primary">Change password</button>
+        </form>
+        <form id="viewer-form" data-admin novalidate>
+          <h3>Password of the viewer account</h3>
+          <p class="muted">The viewer can look at everything but change nothing. Setting a password signs the viewer out everywhere.</p>
+          <label class="field"><span>New password</span><input type="password" name="next" autocomplete="new-password"></label>
+          <label class="field"><span>New password again</span><input type="password" name="again" autocomplete="new-password"></label>
+          <p class="err" role="alert" hidden></p>
+          <button type="submit">Set the viewer password</button>
+        </form>
+      </div>
+    </div>
+  </div>
   <div id="profiles-modal" class="modal" hidden>
     <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="profiles-title">
       <div class="modal-head">

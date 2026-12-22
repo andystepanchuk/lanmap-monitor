@@ -1,19 +1,6 @@
 import wave
 
-import pytest
-from fastapi.testclient import TestClient
-
-from lanmap import db, sounds
-
-
-@pytest.fixture()
-def client(tmp_path, monkeypatch):
-    monkeypatch.setattr(db, "DB_PATH", tmp_path / "test.db")
-    monkeypatch.setenv("LANMAP_MONITOR", "0")
-    from lanmap.main import app
-
-    with TestClient(app) as c:
-        yield c
+from lanmap import sounds
 
 
 def test_default_sounds_are_valid_short_wav_files():

@@ -5,17 +5,20 @@ import asyncio
 import ipaddress
 import logging
 import os
+import math
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal, Optional
+from urllib.parse import urlparse
 
-from fastapi import FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator, model_validator
+from starlette.requests import HTTPConnection
 
-from . import db, sounds
+from . import auth, db, sounds
 from .monitor import Engine, Hub
 from .pinger import GAP_S, DefaultPinger
 
@@ -30,6 +33,14 @@ log = logging.getLogger("lanmap")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     db.init_db()
+    app.state.throttle = auth.LoginThrottle()
+    with db.connect() as conn:
+        created = auth.bootstrap_from_env(conn)
+        has_admin = auth.user_exists(conn, "admin")
+    for name in created:
+        log.info("user %s created from the environment (LANMAP_%s_PASSWORD)", name, name.upper())
+    if not has_admin:
+        log.warning("There is no admin user yet: nobody can sign in. Run: python -m lanmap set-password admin")
     try:
         sounds.ensure_default_sounds()
     except OSError:
@@ -46,7 +57,56 @@ async def lifespan(app: FastAPI):
             await app.state.engine.stop()
 
 
-app = FastAPI(title="LAN Map Monitor", lifespan=lifespan)
+SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+PUBLIC = {("GET", "/"), ("HEAD", "/"), ("POST", "/api/auth/login"), ("GET", "/api/auth/me")}
+VIEWER_MAY_WRITE = {  # the viewer may not change anything, except these (own preferences, own account)
+    ("PUT", "/api/settings"),
+    ("POST", "/api/auth/logout"),
+    ("POST", "/api/auth/password"),
+}
+
+
+def authenticate(connection: HTTPConnection) -> Optional[str]:
+    """The user name of the signed-in session of this request, or None."""
+    token = connection.cookies.get(auth.COOKIE)
+    if not token:
+        return None
+    with db.connect() as conn:
+        return auth.session_user(conn, token)
+
+
+def same_origin(connection: HTTPConnection) -> bool:
+    """A browser tells where a request comes from. A page of another site is refused."""
+    origin = connection.headers.get("origin")
+    return not origin or urlparse(origin).netloc == connection.headers.get("host", "")
+
+
+def guard(connection: HTTPConnection) -> None:
+    """Runs before every route: who may do what. Everything is closed unless it is listed here."""
+    scope = connection.scope
+    if scope["type"] == "websocket":
+        return  # /ws checks the user itself, before it accepts the connection
+    method, path = scope["method"], scope["path"]
+    if method not in SAFE_METHODS and not same_origin(connection):
+        raise HTTPException(403, "Request from another site refused.")
+    if (method, path) in PUBLIC:
+        return
+    user = authenticate(connection)
+    if user is None:
+        raise HTTPException(401, "Sign in first.")
+    connection.state.user = user
+    if method not in SAFE_METHODS and user != "admin" and (method, path) not in VIEWER_MAY_WRITE:
+        raise HTTPException(403, "This account can only look, not change.")
+
+
+app = FastAPI(
+    title="LAN Map Monitor",
+    lifespan=lifespan,
+    dependencies=[Depends(guard)],
+    docs_url=None,  # no public description of the API
+    redoc_url=None,
+    openapi_url=None,
+)
 
 
 # --- models ---------------------------------------------------------------
@@ -492,25 +552,129 @@ def sound_file(filename: str):
     return FileResponse(path, media_type=sounds.MEDIA_TYPES[path.suffix.lower()])
 
 
+def _user_settings(conn, user: str) -> dict:
+    """Preferences of one user. Values saved before there were users are the starting point of everybody."""
+    prefix = f"user:{user}:"
+    rows = conn.execute("SELECT key, value FROM settings").fetchall()
+    shared = {r["key"]: r["value"] for r in rows if r["key"] in ALLOWED_SETTINGS}
+    own = {
+        r["key"][len(prefix):]: r["value"]
+        for r in rows
+        if r["key"].startswith(prefix) and r["key"][len(prefix):] in ALLOWED_SETTINGS
+    }
+    return {**shared, **own}
+
+
 @app.get("/api/settings")
-def get_settings():
+def get_settings(request: Request):
     with db.connect() as conn:
-        rows = conn.execute("SELECT key, value FROM settings").fetchall()
-    return {r["key"]: r["value"] for r in rows if r["key"] in ALLOWED_SETTINGS}
+        return _user_settings(conn, request.state.user)
 
 
 @app.put("/api/settings")
-def put_settings(values: dict[str, str]):
+def put_settings(values: dict[str, str], request: Request):
     unknown = set(values) - ALLOWED_SETTINGS
     if unknown:
         raise HTTPException(422, f"Unknown setting: {', '.join(sorted(unknown))}")
+    user = request.state.user
     with db.connect() as conn:
         conn.executemany(
             "INSERT INTO settings (key, value) VALUES (?, ?) "
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            list(values.items()),
+            [(f"user:{user}:{key}", value) for key, value in values.items()],
         )
-    return get_settings()
+        return _user_settings(conn, user)
+
+
+# --- login -------------------------------------------------------------------------------
+
+class LoginIn(BaseModel):
+    username: str = Field(max_length=64)
+    password: str = Field(max_length=1024)
+
+
+class PasswordChange(BaseModel):
+    current_password: str = Field(max_length=1024)
+    new_password: str = Field(min_length=auth.MIN_PASSWORD, max_length=auth.MAX_PASSWORD)
+
+
+class NewPassword(BaseModel):
+    new_password: str = Field(min_length=auth.MIN_PASSWORD, max_length=auth.MAX_PASSWORD)
+
+
+def _give_session(response: Response, request: Request, token: str) -> None:
+    response.set_cookie(
+        auth.COOKIE,
+        token,
+        max_age=int(auth.session_seconds()),
+        httponly=True,  # scripts on the page cannot read it
+        samesite="lax",
+        secure=request.url.scheme == "https",
+        path="/",
+    )
+
+
+@app.post("/api/auth/login")
+def login(body: LoginIn, request: Request, response: Response):
+    username = body.username.strip().lower()
+    key = (request.client.host if request.client else "?", username)
+    throttle = request.app.state.throttle
+    wait = throttle.blocked_for(key)
+    if wait:
+        raise HTTPException(
+            429,
+            f"Too many wrong passwords. Try again in {math.ceil(wait / 60)} minute(s).",
+            headers={"Retry-After": str(math.ceil(wait))},
+        )
+    with db.connect() as conn:
+        ok = auth.verify_login(conn, username, body.password)
+        token = auth.create_session(conn, username) if ok else None
+    if not ok:
+        throttle.fail(key)
+        raise HTTPException(401, "Wrong user name or password.")
+    throttle.clear(key)
+    _give_session(response, request, token)
+    return {"username": username, "role": username}
+
+
+@app.get("/api/auth/me")
+def whoami(request: Request):
+    user = authenticate(request)
+    with db.connect() as conn:
+        setup_needed = not auth.user_exists(conn, "admin")
+    return {"authenticated": user is not None, "username": user, "role": user, "setup_needed": setup_needed}
+
+
+@app.post("/api/auth/logout", status_code=204)
+def logout(request: Request):
+    token = request.cookies.get(auth.COOKIE)
+    if token:
+        with db.connect() as conn:
+            auth.end_session(conn, token)
+    response = Response(status_code=204)
+    response.delete_cookie(auth.COOKIE, path="/")
+    return response
+
+
+@app.post("/api/auth/password", status_code=204)
+def change_own_password(body: PasswordChange, request: Request):
+    user = request.state.user
+    with db.connect() as conn:
+        if not auth.verify_login(conn, user, body.current_password):
+            raise HTTPException(400, "The current password is wrong.")
+        auth.set_password(conn, user, body.new_password)  # ends every session of this user ...
+        token = auth.create_session(conn, user)  # ... and this browser gets a new one
+    response = Response(status_code=204)
+    _give_session(response, request, token)
+    return response
+
+
+@app.put("/api/users/viewer/password", status_code=204)
+def set_viewer_password(body: NewPassword):
+    """Only the admin gets here (see guard). The viewer is signed out everywhere."""
+    with db.connect() as conn:
+        auth.set_password(conn, "viewer", body.new_password)
+    return Response(status_code=204)
 
 
 @app.get("/api/status")
@@ -520,23 +684,34 @@ def get_status(request: Request):
 
 @app.websocket("/ws")
 async def live_updates(ws: WebSocket):
-    """Pushes a snapshot first, then every status change."""
+    """Pushes a snapshot first, then every status change. Needs a signed-in user."""
+    if not same_origin(ws) or await asyncio.to_thread(authenticate, ws) is None:
+        await ws.close(code=1008)  # refused before the connection is accepted
+        return
     await ws.accept()
     hub = ws.app.state.hub
     queue = hub.subscribe()
     closed = asyncio.ensure_future(ws.receive_text())  # finishes when the browser leaves
+    message = asyncio.ensure_future(queue.get())
+    last_check = time.monotonic()
     try:
         await ws.send_json({"type": "snapshot", **ws.app.state.engine.snapshot()})
         while True:
-            message = asyncio.ensure_future(queue.get())
-            await asyncio.wait({message, closed}, return_when=asyncio.FIRST_COMPLETED)
+            await asyncio.wait({message, closed}, timeout=30, return_when=asyncio.FIRST_COMPLETED)
             if closed.done():
-                message.cancel()
                 break
-            await ws.send_json(message.result())
+            if time.monotonic() - last_check >= 30:  # a session that ended (sign out, new password) ends here
+                last_check = time.monotonic()
+                if await asyncio.to_thread(authenticate, ws) is None:
+                    await ws.close(code=1008)
+                    break
+            if message.done():
+                await ws.send_json(message.result())
+                message = asyncio.ensure_future(queue.get())
     except (WebSocketDisconnect, RuntimeError):
         pass
     finally:
+        message.cancel()
         hub.unsubscribe(queue)
         if closed.done() and not closed.cancelled():
             closed.exception()  # mark as retrieved

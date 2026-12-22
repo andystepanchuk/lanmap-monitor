@@ -1,18 +1,4 @@
 import pytest
-from fastapi.testclient import TestClient
-
-
-@pytest.fixture()
-def client(tmp_path, monkeypatch):
-    from lanmap import db
-
-    monkeypatch.setattr(db, "DB_PATH", tmp_path / "test.db")
-    monkeypatch.setenv("LANMAP_MONITOR", "0")
-    from lanmap.main import app
-
-    with TestClient(app) as c:
-        yield c
-
 
 DEVICE = {"name": "Core router", "ip": "10.110.110.1", "type": "router", "lat": 50.45, "lng": 30.52}
 

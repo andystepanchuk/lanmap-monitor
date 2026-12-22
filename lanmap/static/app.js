@@ -28,6 +28,9 @@
     linking: false,
     linkFrom: null, // device id picked as the first end of a new link
     linkPreview: null,
+    user: null, // { name, role } of the signed-in user
+    initialized: false, // the map has been built (after that, signing in again reloads the page)
+    signedOut: false,
     profiles: [], // ping presets
     profileSel: null, // preset shown in the dialog: its id, or "new"
     profileDraft: null, // values of a preset that is not saved yet
@@ -70,6 +73,8 @@
     degraded_loss_3: "Loss level 3",
     slow_rtt_ms: "Slow reply limit",
     tcp_port: "TCP port",
+    new_password: "New password",
+    current_password: "Current password",
   };
 
   function formatError(detail) {
@@ -94,6 +99,7 @@
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     if (!res.ok) {
+      if (res.status === 401 && !path.startsWith("/auth/")) signedOut(); // the session ended
       let message = `Request failed (${res.status}).`;
       try {
         message = formatError((await res.json()).detail);
@@ -434,13 +440,19 @@
         <div id="history-chart" class="chart"><p class="muted">Loading&hellip;</p></div>
         <ul id="history-events" class="events"></ul>
       </section>
-      <div class="row">
+      ${
+        isAdmin()
+          ? `<div class="row">
         <button type="button" data-edit>Edit</button>
         <button type="button" class="danger" data-delete>Delete</button>
-      </div>`;
+      </div>`
+          : ""
+      }`;
     panel.querySelector("[data-close]").onclick = closePanel;
-    panel.querySelector("[data-edit]").onclick = () => showForm({ mode: "edit", id });
-    panel.querySelector("[data-delete]").onclick = () => removeDevice(id);
+    const edit = panel.querySelector("[data-edit]");
+    if (edit) edit.onclick = () => showForm({ mode: "edit", id });
+    const remove = panel.querySelector("[data-delete]");
+    if (remove) remove.onclick = () => removeDevice(id);
     startHistory(id, panel);
   }
 
@@ -465,6 +477,7 @@
   }
 
   function showForm({ mode, id, latlng }) {
+    if (!isAdmin()) return; // the server refuses it as well
     const editing = mode === "edit";
     const d = editing
       ? state.devices.get(id).data
@@ -570,6 +583,7 @@
   }
 
   function startCreate(latlng) {
+    if (!isAdmin()) return;
     clearGhost();
     state.selectedId = null;
     markSelected();
@@ -582,6 +596,7 @@
   }
 
   async function removeDevice(id) {
+    if (!isAdmin()) return;
     const rec = state.devices.get(id);
     if (!rec || !confirm(`Delete "${rec.data.name}"? Links to this device will be removed too.`)) return;
     try {
@@ -770,19 +785,25 @@
         <label class="field"><span>Thickness: <output>${l.width || 5}</output> px</span>
           <input type="range" name="width" min="1" max="12" step="1" value="${l.width || 5}"></label>
         <p class="err" role="alert" hidden></p>
-        <div class="row">
+        ${
+          isAdmin()
+            ? `<div class="row">
           <button type="submit" class="primary">Save changes</button>
           <button type="button" class="danger" data-delete>Delete link</button>
-        </div>
+        </div>`
+            : ""
+        }
       </form>`;
     const form = panel.querySelector("#link-form");
+    if (!isAdmin()) form.querySelectorAll("input").forEach((input) => (input.disabled = true));
     const err = form.querySelector(".err");
     form.querySelector("[data-close]").onclick = closePanel;
     form.elements.width.addEventListener("input", () => {
       form.querySelector("output").textContent = form.elements.width.value;
       styleLink(rec, Number(form.elements.width.value)); // live preview until saved
     });
-    form.querySelector("[data-delete]").onclick = async () => {
+    const removeLink = form.querySelector("[data-delete]");
+    if (removeLink) removeLink.onclick = async () => {
       if (!confirm(`Delete the link between "${a.data.name}" and "${b.data.name}"?`)) return;
       try {
         await api(`/links/${id}`, { method: "DELETE" });
@@ -926,7 +947,12 @@
         applyEngine(msg);
       }
     };
-    ws.onclose = () => {
+    ws.onclose = async () => {
+      if (state.signedOut) return;
+      try {
+        const me = await api("/auth/me");
+        if (!me.authenticated) return signedOut();
+      } catch (_) { /* the server cannot be reached: try again below */ }
       setTimeout(connectWs, wsDelay);
       wsDelay = Math.min(wsDelay * 2, 15000);
     };
@@ -1521,6 +1547,139 @@
     }, 600);
   }
 
+  // ---- sign in and account ------------------------------------------------------------------
+
+  const isAdmin = () => state.user?.role === "admin";
+
+  function showLogin(me, message) {
+    $("#login").hidden = false;
+    $("#login-setup").hidden = !(me && me.setup_needed);
+    const err = $("#login-error");
+    err.textContent = message || "";
+    err.hidden = !message;
+    $("#login-form").elements.username.focus();
+  }
+
+  function signedOut() {
+    if (state.signedOut) return;
+    state.signedOut = true;
+    showLogin(null, "Your session has ended. Please sign in again.");
+  }
+
+  // Only what the role allows is shown. (The server refuses everything else anyway.)
+  function applyRole() {
+    document.body.dataset.role = state.user.role;
+    $("#account-who").textContent = `Signed in as ${state.user.name} (${isAdmin() ? "full access" : "read only"})`;
+    document.querySelectorAll("[data-admin]").forEach((el) => (el.hidden = !isAdmin()));
+  }
+
+  async function boot() {
+    let me;
+    try {
+      me = await api("/auth/me");
+    } catch (err) {
+      return showLogin(null, `The server cannot be reached. ${err.message}`);
+    }
+    if (!me.authenticated) return showLogin(me);
+    state.user = { name: me.username, role: me.role };
+    state.signedOut = false;
+    applyRole();
+    init();
+  }
+
+  $("#login-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const form = ev.target;
+    const err = $("#login-error");
+    err.hidden = true;
+    const username = form.elements.username.value.trim();
+    const password = form.elements.password.value;
+    if (!username || !password) {
+      err.textContent = "Enter the user name and the password.";
+      err.hidden = false;
+      return;
+    }
+    const button = form.querySelector("[type=submit]");
+    button.disabled = true;
+    try {
+      await api("/auth/login", { method: "POST", body: { username, password } });
+      form.elements.password.value = "";
+      if (state.initialized) return location.reload(); // signing in again after the session ended
+      $("#login").hidden = true;
+      boot();
+    } catch (e) {
+      err.textContent = e.message;
+      err.hidden = false;
+      form.elements.password.focus();
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  const accountModal = $("#account-modal");
+
+  function openAccount() {
+    for (const form of accountModal.querySelectorAll("form")) {
+      form.reset();
+      form.querySelector(".err").hidden = true;
+    }
+    accountModal.hidden = false;
+    $("#password-form").elements.current.focus();
+  }
+
+  function closeAccount() {
+    accountModal.hidden = true;
+    $("#btn-account").focus();
+  }
+
+  // Both password forms: check the typing, send it, say what happened.
+  function passwordForm(form, send, done) {
+    form.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const err = form.querySelector(".err");
+      const show = (message) => {
+        err.textContent = message;
+        err.hidden = false;
+      };
+      err.hidden = true;
+      const f = form.elements;
+      if (form.id === "password-form" && !f.current.value) return show("Enter your current password.");
+      if (f.next.value.length < 8) return show("The new password must have at least 8 characters.");
+      if (f.next.value !== f.again.value) return show("The two new passwords are different.");
+      try {
+        await send(f);
+        form.reset();
+        toast(done);
+        closeAccount();
+      } catch (e) {
+        show(e.message);
+      }
+    });
+  }
+
+  passwordForm(
+    $("#password-form"),
+    (f) => api("/auth/password", { method: "POST", body: { current_password: f.current.value, new_password: f.next.value } }),
+    "Your password was changed."
+  );
+  passwordForm(
+    $("#viewer-form"),
+    (f) => api("/users/viewer/password", { method: "PUT", body: { new_password: f.next.value } }),
+    "The viewer password was set. The viewer has to sign in again."
+  );
+
+  $("#btn-account").addEventListener("click", openAccount);
+  $("#account-close").addEventListener("click", closeAccount);
+  accountModal.addEventListener("click", (e) => {
+    if (e.target === accountModal) closeAccount();
+  });
+  $("#btn-logout").addEventListener("click", async () => {
+    try {
+      await api("/auth/logout", { method: "POST" });
+    } catch (_) { /* the page is reloaded anyway */ }
+    location.reload();
+  });
+
   // ---- start-up ----------------------------------------------------------------------
 
   async function init() {
@@ -1590,6 +1749,7 @@
     map.on("zoomend", rebuildClusters);
     initSound(settings);
     connectWs();
+    state.initialized = true;
   }
 
   $("#summary").addEventListener("click", (e) => {
@@ -1622,11 +1782,12 @@
   });
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
+    if (!accountModal.hidden) return closeAccount();
     if (!modal.hidden) return closeProfiles();
     if (state.adding) setAdding(false);
     else if (state.linking) setLinking(false);
     else if (state.panelMode) closePanel();
   });
 
-  init();
+  boot();
 })();

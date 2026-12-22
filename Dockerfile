@@ -31,6 +31,6 @@ EXPOSE 8048
 # (see net.ipv4.ping_group_range in docker-compose.yml).
 USER ubuntu
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=15s CMD python -c "import os, urllib.request as u; u.urlopen('http://127.0.0.1:%s/api/status' % os.environ.get('LANMAP_PORT', '8048'), timeout=3)"
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s CMD python -c "import os, urllib.request as u; u.urlopen('http://127.0.0.1:%s/api/auth/me' % os.environ.get('LANMAP_PORT', '8048'), timeout=3)"
 
 CMD ["python", "-m", "lanmap"]

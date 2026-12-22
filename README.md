@@ -12,12 +12,57 @@ pip install -r requirements.txt
 python -m lanmap
 ```
 
-Open http://127.0.0.1:8000 in a browser. Data is stored in `lanmap.db` next to this README.
+Before the first sign-in set the passwords, once for each user: `python -m lanmap set-password admin` and
+`python -m lanmap set-password viewer` (see **Login**). Then open http://127.0.0.1:8000 in a browser. Data is stored in `lanmap.db` next to this README.
 No administrator rights are needed on Windows (pings use the Windows IP Helper API, IPv4 only).
 
 Environment variables: `LANMAP_HOST` (default `127.0.0.1`), `LANMAP_PORT` (default `8000`),
 `LANMAP_DB` (database file), `LANMAP_RAW_DAYS` (days of raw check results to keep, default `7`),
 `LANMAP_MONITOR=0` (run the map without pinging).
+
+## Login
+
+The page asks for a user name and a password. There are two users:
+
+| User | May |
+|---|---|
+| `admin` | everything: add, move, edit and delete devices and links, change the ping presets and the passwords |
+| `viewer` | look: the map, status, history chart, sounds. No adding, moving, editing or deleting, no Ping settings |
+
+Both users have their own map position, map type and sound settings. The viewer sees the buttons
+for changes only if they exist: they are hidden, and the server refuses every change from the
+viewer anyway.
+
+**Set the first passwords.** No password is built in, so before the first sign-in run, on the
+server, once for each user (it asks for the password; at least 8 characters):
+
+```
+python -m lanmap set-password admin
+python -m lanmap set-password viewer
+```
+
+(With Docker: `docker compose exec lanmap python -m lanmap set-password admin`. As a service:
+`sudo -u appuser env LANMAP_DB=/opt/lanmap-monitor/data/lanmap.db /opt/lanmap-monitor/.venv/bin/python -m lanmap set-password admin`.)
+The same command sets a forgotten password, and it signs that user out everywhere. Instead, the
+variables `LANMAP_ADMIN_PASSWORD` and `LANMAP_VIEWER_PASSWORD` create a user at start-up if it does not
+exist yet (they never replace a password). The viewer is optional: if you never set its password,
+nobody can sign in as viewer.
+
+Signed in, the **Account** section of the left panel changes your own password. The admin can
+also set the viewer's password there. Note for a database from an older version: it works as it is,
+and the saved map position and settings are the starting point of both users.
+
+- **Sessions:** a sign-in lasts 30 days (`LANMAP_SESSION_DAYS`) and ends at once on **Sign out**,
+  after a password change, or after `set-password` for that user. Only a hash of the session
+  number is stored in the database.
+- **Wrong passwords:** after 5 wrong passwords for a user from the same computer, signing in is
+  blocked for 5 minutes.
+- **Passwords are stored** as scrypt hashes, never as text.
+- **HTTPS:** the program speaks plain HTTP, so on a network where others might listen in, a
+  password could be read. Then put a reverse proxy with HTTPS (for example Caddy or nginx) in front
+  of it. The proxy must pass the `Host` header unchanged. The session cookie then gets the
+  `Secure` flag by itself.
+- **Not covered:** one admin and one viewer is all there is: no more users, no per-device rights.
 
 ## Using the map
 
@@ -144,9 +189,11 @@ working" banner appears, allow it with `sudo sysctl -w net.ipv4.ping_group_range
 sudo install -d -o appuser -g appuser data
 printf 'LANMAP_UID=%s\nLANMAP_GID=%s\n' "$(id -u appuser)" "$(id -g appuser)" > .env
 docker compose up -d --build
+docker compose exec lanmap python -m lanmap set-password admin
+docker compose exec lanmap python -m lanmap set-password viewer   # optional
 ```
 
-Then open http://127.0.0.1:8048. The first line makes the folder `data` (the database `lanmap.db` and
+Then open http://127.0.0.1:8048 and sign in. The first line makes the folder `data` (the database `lanmap.db` and
 the `sounds/` folder) belong to appuser. The second writes appuser's user and group number into the
 file `.env`, so the program in the container runs as appuser and not as root. Run the last line as a
 user who may use Docker; the container itself gets no extra rights. (If appuser should run it
@@ -171,9 +218,10 @@ sudo cp -r . /opt/lanmap-monitor/ && sudo chown -R appuser:appuser /opt/lanmap-m
 sudo -u appuser -H bash -c 'cd /opt/lanmap-monitor && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt && mkdir -p data'
 sudo cp deploy/lanmap.service /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now lanmap
+sudo -u appuser env LANMAP_DB=/opt/lanmap-monitor/data/lanmap.db /opt/lanmap-monitor/.venv/bin/python -m lanmap set-password admin
 ```
 
-Then open http://127.0.0.1:8048. `deploy/lanmap.service` runs the program as appuser, listens on
+Then open http://127.0.0.1:8048 and sign in. `deploy/lanmap.service` runs the program as appuser, listens on
 `127.0.0.1:8048` only, and keeps the database and sounds in `/opt/lanmap-monitor/data`, the same
 layout as the container. Look at the log with `journalctl -u lanmap -f`.
 
@@ -194,7 +242,8 @@ Dockerfile          Ubuntu 24.04 image
 docker-compose.yml  how the container is started (user, port 8048, data folder, ping permission)
 .env.example        the settings for docker-compose.yml (user numbers of appuser, port)
 deploy/lanmap.service  systemd service for the user appuser (without Docker)
-lanmap/main.py      API, WebSocket (/ws) and static files
+lanmap/main.py      API, WebSocket (/ws), who may do what, static files
+lanmap/auth.py      passwords, sessions, the login throttle
 lanmap/monitor.py   scheduler, state tracking, storage of results, live updates
 lanmap/state.py     the up / degraded / down rules (no I/O, easy to test)
 lanmap/pinger.py    Windows ICMP, icmplib ICMP, TCP check

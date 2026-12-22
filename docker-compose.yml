@@ -19,3 +19,7 @@ services:
     environment:
       LANMAP_PORT: "${LANMAP_PORT:-8048}"
       LANMAP_RAW_DAYS: "7"
+      # Optional: create the users at the first start (see .env.example). Empty = not used.
+      LANMAP_ADMIN_PASSWORD: "${LANMAP_ADMIN_PASSWORD:-}"
+      LANMAP_VIEWER_PASSWORD: "${LANMAP_VIEWER_PASSWORD:-}"
+      LANMAP_SESSION_DAYS: "${LANMAP_SESSION_DAYS:-30}"

@@ -17,6 +17,8 @@
 
 * { box-sizing: border-box; }
 
+[hidden] { display: none !important; }
+
 html, body { height: 100%; }
 
 body {
@@ -103,6 +105,8 @@ button:disabled { opacity: .6; cursor: default; }
 .note { margin: 8px 0 0; font-size: 12px; color: #8ea0ac; overflow-wrap: anywhere; }
 .note.warn { color: #ffb4a8; }
 .note[hidden] { display: none; }
+
+.who { margin: 0 0 8px; font-size: 13px; color: #c8d4db; }
 
 .maptype { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .seg { position: relative; display: block; text-align: center; padding: 6px 8px; border: 1px solid #4b5f6c; border-radius: 6px; cursor: pointer; }
@@ -278,6 +282,19 @@ button:disabled { opacity: .6; cursor: default; }
 .dev-label.tone-orange, .dev-label .tone-orange { color: #ffa94d; }
 .dev-label.tone-red, .dev-label .tone-red { color: #ff7070; }
 .dev-label.tone-paused, .dev-label .tone-paused { color: #aab7bf; }
+
+/* sign in */
+.login { position: fixed; inset: 0; z-index: 3000; display: grid; place-items: center; padding: 16px; background: var(--ink); }
+.login-card { width: min(360px, 100%); padding: 26px 24px 22px; background: var(--paper); border-radius: 10px; box-shadow: 0 10px 40px rgba(0, 0, 0, .5); }
+.login-card h1 { margin: 0 0 2px; font-size: 20px; font-weight: 600; }
+.login-lead { margin: 0 0 16px; color: var(--muted); }
+.login-card .primary { width: 100%; padding: 8px 12px; }
+.setup { margin: 0 0 14px; padding: 8px 10px; border-radius: 6px; background: #fff4d6; color: #5a4300; font-size: 13px; }
+code { padding: 1px 4px; border-radius: 3px; background: rgba(0, 0, 0, .08); font: 12px ui-monospace, "Cascadia Mono", Consolas, monospace; overflow-wrap: anywhere; }
+.modal-card.narrow { width: min(420px, 100%); }
+.modal-pad { padding: 16px 18px 18px; overflow-y: auto; }
+.modal-pad h3 { margin: 0 0 10px; font-size: 14px; font-weight: 600; }
+.modal-pad form + form { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
 
 /* ping settings dialog */
 .modal { position: fixed; inset: 0; z-index: 2000; display: grid; place-items: center; padding: 16px; background: rgba(10, 18, 24, .62); }
